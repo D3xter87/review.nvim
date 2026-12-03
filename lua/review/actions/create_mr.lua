@@ -18,6 +18,7 @@ local git = require("review.git.rebase")
 local base = require("review.git.base")
 local form_dialog = require("review.ui.form_dialog")
 local notify_util = require("review.util.notify")
+local config = require("review.config")
 
 local function push_hint(source)
   return ("'%s' is not on origin - push it first: git push -u origin %s"):format(source, source)
@@ -37,7 +38,7 @@ end
 ---gives its subject and body, more give the branch name. Exposed for tests.
 ---@param stdout string  `git log --format=%s%x1f%b%x1e` output
 ---@param source string
----@return string title, string description
+---@return string title, string description, { subject: string, body: string }[] commits
 function M._prefill(stdout, source)
   local commits = {}
   for record in (stdout or ""):gmatch("[^\30]+") do
@@ -46,8 +47,25 @@ function M._prefill(stdout, source)
       table.insert(commits, { subject = subject, body = vim.trim(body or "") })
     end
   end
-  if #commits == 1 then return commits[1].subject, commits[1].body end
-  return M._title_from_branch(source), ""
+  if #commits == 1 then return commits[1].subject, commits[1].body, commits end
+  return M._title_from_branch(source), "", commits
+end
+
+---What the `create.title` hook makes of the prefilled title: a non-blank
+---string replaces it; nil or anything else keeps the built-in one, and so
+---does an error (with a warning). Exposed for tests.
+---@param hook function|nil
+---@param info table  { branch, target, commits, title, provider }
+---@return string
+function M._hook_title(hook, info)
+  if type(hook) ~= "function" then return info.title end
+  local ok, res = pcall(hook, info)
+  if not ok then
+    notify_util.warn("create.title failed, using the default title: " .. tostring(res))
+    return info.title
+  end
+  if type(res) == "string" and vim.trim(res) ~= "" then return res end
+  return info.title
 end
 
 ---@param value string
@@ -165,11 +183,19 @@ local function with_forge(ctx, wanted)
     ctx.target = target
     git._run({ "git", "log", "--format=%s%x1f%b%x1e",
       "refs/remotes/origin/" .. target .. "..HEAD" }, nil, nil, function(res)
+      local commits = {}
       if res.ok then
-        ctx.title, ctx.description = M._prefill(res.stdout, ctx.source)
+        ctx.title, ctx.description, commits = M._prefill(res.stdout, ctx.source)
       else
         ctx.title, ctx.description = M._title_from_branch(ctx.source), ""
       end
+      ctx.title = M._hook_title(config.get().create.title, {
+        branch = ctx.source,
+        target = target,
+        commits = commits,
+        title = ctx.title,
+        provider = ctx.provider.name,
+      })
       open_dialog(ctx)
     end)
   end

@@ -595,7 +595,8 @@ Close issue on merge                            ~
   the detected base first, then the default branch, then the rest. <CR> on
   Title / Description opens an input; a branch with one commit prefills
   both from that commit, more commits give a title made of the branch name.
-  <Space> / <CR> toggles a checkbox. The title is required.
+  <Space> / <CR> toggles a checkbox. The title is required. To start from
+  a title of your own, see |review-create-title|.
 
   "Delete source branch after merge" and "Squash commits on merge" are
   GitLab-only: GitHub sets both per repository or at merge time, so a PR
@@ -607,6 +608,42 @@ Close issue on merge                            ~
   also lands in the unnamed and `+` registers. No review session is
   started -- run |:Review| for that.
 
+  Your own title ~
+                                                         *review-create-title*
+  `create.title` is an optional function that decides what the Title field
+  starts with -- a team naming convention, a ticket key, a template to fill
+  in. It is called once the target is known, with `info`: >
+    {
+      branch   = "proj-123-login",     -- the source branch
+      target   = "develop",            -- the target the dialog opens with
+      commits  = { { subject = "...", body = "..." }, ... },  -- the MR's
+                                       -- commits, newest first; {} when
+                                       -- they could not be read
+      title    = "Fix login",          -- the built-in prefill
+      provider = "gitlab",             -- or "github"
+    }
+<
+  A non-blank string becomes the title; `nil` (or anything else) keeps the
+  built-in one, as does an error in the function, which also warns. The
+  title stays editable in the dialog. Picking another target in the
+  dialog does not call it again. The description is not affected.
+
+  Example -- a Conventional Commits skeleton with the ticket from the
+  branch, `proj-123-login` giving `type(scope): desc [PROJ-123]`, and the
+  forge issue for `issue-42-login` giving `[#42]`: >
+    require("review").setup({
+      create = {
+        title = function(info)
+          local name = info.branch:match("([^/]+)$")
+          local issue = name:match("^issue%-(%d+)")
+          local key, num = name:match("^(%a+)%-(%d+)")
+          local ref = issue and ("#" .. issue)
+            or (key and (key:upper() .. "-" .. num))
+          return "type(scope): desc" .. (ref and (" [" .. ref .. "]") or "")
+        end,
+      },
+    })
+<
 ------------------------------------------------------------------------------
                                                                 *:ReviewClose*
 :ReviewClose [{branch}|!{iid}]                  ~
@@ -1324,6 +1361,12 @@ Defaults: >lua
     -- branch and fast-forward it to origin. See |:ReviewMerge|.
     merge = {
       checkout_target = true,
+    },
+
+    -- :ReviewCreate's starting title. nil = the built-in one (the single
+    -- commit's subject, else the branch name). See |review-create-title|.
+    create = {
+      title = nil,  -- fun(info): string|nil
     },
 
     -- Mirror the MR's total spent time into a "refs <BRANCH> #time <total>"

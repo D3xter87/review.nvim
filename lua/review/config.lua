@@ -80,6 +80,15 @@ local defaults = {
     checkout_target = true,
   },
 
+  -- :ReviewCreate. `title(info)` -> the title the dialog starts with: a
+  -- string replaces the built-in one, nil keeps it. info = { branch, target,
+  -- commits = { { subject, body }, ... }, title = <built-in title>,
+  -- provider }. Built-in: one commit gives its subject, more the branch name.
+  -- See |review-create-title|.
+  create = {
+    title = nil,
+  },
+
   -- Mirror the MR's total spent time into a trailer line at the very bottom of
   -- the description: "refs PROJ-123-FEAT #time 1h 30m" — the source branch
   -- uppercased, plus the current total. Rewritten after every :ReviewTime /

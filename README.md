@@ -66,7 +66,9 @@ with feature parity.
   branch / Squash** on GitLab). The target defaults to the branch yours
   came from — read from the reflog, else the nearest branch on origin —
   and `<CR>` on it picks another. The branch must be pushed already; the
-  plugin never pushes. The new link goes to the clipboard.
+  plugin never pushes. The new link goes to the clipboard. The starting
+  title can come from your own function (`create.title`), e.g. a commit
+  convention with the ticket key taken from the branch name.
 - `:ReviewClose` takes an optional farewell comment and can **delete the
   source branch** on the remote along with the close (not offered for
   forks or default / protected branches).
@@ -238,6 +240,13 @@ require("review").setup({
   -- fast-forward it to origin. false = stay.
   merge = {
     checkout_target = true,
+  },
+
+  -- :ReviewCreate's starting title: a function returning your own (team
+  -- convention, ticket key from the branch...), nil = built-in — see
+  -- :help review-create-title.
+  create = {
+    title = nil,  -- fun(info): string|nil
   },
 
   -- Mirror the total spent time into a "refs <BRANCH> #time <total>"
