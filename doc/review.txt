@@ -504,6 +504,13 @@ Close issue on merge                            ~
       runs automatically.
     * No `:ReviewRebaseContinue` / `:ReviewRebaseAbort` -- closing the
       tab is the trigger.
+    * Running `:ReviewRebase` again for a branch whose rebase worktree
+      exists takes you to that rebase instead of starting another one: to
+      its conflict tab when it is open, or -- when the rebase was left
+      mid-way (nvim closed with conflicts pending) -- a reopened conflict
+      tab on it; the push lease is the sha the rebase started from, which
+      git keeps. A leftover worktree with no rebase in it is removed and
+      the rebase starts over.
 
   Multiple parallel rebases on different branches of the same repo are
   supported (per-branch worktree paths, per-tab autocmd groups).

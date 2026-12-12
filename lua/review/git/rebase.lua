@@ -68,12 +68,15 @@ function M.current_branch()
 end
 
 ---Inspects the state of a (possibly) in-progress rebase in `worktree`.
----Returns `{ unmerged = boolean, in_progress = boolean }`:
+---Returns `{ unmerged = boolean, in_progress = boolean, orig_head = string|nil }`:
 ---  * `unmerged`   = there are paths with conflict markers (UU/AA/...).
 ---  * `in_progress` = git thinks a rebase is mid-way (presence of the
 ---    rebase-merge / rebase-apply state directory).
+---  * `orig_head`  = the commit the rebase started from (git keeps it in the
+---    state directory) while one is in progress — for a worktree of ours
+---    that is the sha `origin/<source>` had, i.e. the push lease.
 ---@param worktree string
----@param cb fun(state: { unmerged: boolean, in_progress: boolean })
+---@param cb fun(state: { unmerged: boolean, in_progress: boolean, orig_head: string|nil })
 function M.check_state(worktree, cb)
   M._run({ "git", "-C", worktree, "status", "--porcelain" }, nil, nil, function(res)
     local unmerged = false
@@ -91,10 +94,21 @@ function M.check_state(worktree, cb)
     -- file pointing there, not a directory.
     M._run({ "git", "-C", worktree, "rev-parse", "--absolute-git-dir" }, nil, nil, function(gres)
       local git_dir = gres.ok and (gres.stdout or ""):gsub("%s+$", "") or ""
-      local in_progress = git_dir ~= ""
-          and (vim.fn.isdirectory(git_dir .. "/rebase-merge") == 1
-            or vim.fn.isdirectory(git_dir .. "/rebase-apply") == 1)
-      cb({ unmerged = unmerged, in_progress = in_progress })
+      local state_dir
+      if git_dir ~= "" then
+        for _, name in ipairs({ "rebase-merge", "rebase-apply" }) do
+          if vim.fn.isdirectory(git_dir .. "/" .. name) == 1 then
+            state_dir = git_dir .. "/" .. name; break
+          end
+        end
+      end
+      local orig_head
+      if state_dir then
+        local ok, lines = pcall(vim.fn.readfile, state_dir .. "/orig-head", "", 1)
+        local sha = ok and lines and (lines[1] or ""):gsub("%s+$", "") or ""
+        if sha:match("^%x+$") then orig_head = sha end
+      end
+      cb({ unmerged = unmerged, in_progress = state_dir ~= nil, orig_head = orig_head })
     end)
   end)
 end
@@ -275,6 +289,22 @@ function M.cleanup(worktree, cb)
   end
   M._run({ "git", "worktree", "remove", "--force", worktree }, nil, nil, function(_)
     if cb then cb() end
+  end)
+end
+
+---Gets rid of a worktree left behind with no rebase in it (nvim quit
+---between the rebase and the push, or a cleanup Windows refused): `git
+---worktree remove`, then whatever is left of the directory, then `git
+---worktree prune` so git forgets a registration whose directory is gone.
+---@param repo_root string
+---@param worktree string
+---@param cb fun(ok: boolean)
+function M.discard(repo_root, worktree, cb)
+  M._run({ "git", "-C", repo_root, "worktree", "remove", "--force", worktree }, nil, nil, function(_)
+    if vim.fn.isdirectory(worktree) == 1 then vim.fn.delete(worktree, "rf") end
+    M._run({ "git", "-C", repo_root, "worktree", "prune" }, nil, nil, function(_)
+      cb(vim.fn.isdirectory(worktree) == 0)
+    end)
   end)
 end
 

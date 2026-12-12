@@ -19,6 +19,10 @@
 --     (more conflicts re-open another tab; final success pushes & cleans up)
 --   * tab closed with unmerged paths    -> `git rebase --abort` + cleanup
 --
+-- Running it again while the branch's worktree exists takes you to that
+-- rebase instead of starting another: back to its conflict tab, or — for a
+-- rebase left mid-way by an earlier nvim — a reopened conflict tab on it.
+--
 -- After the push, an open review of the MR is reloaded on the new head.
 
 local M = {}
@@ -28,6 +32,12 @@ local rebase = require("review.git.rebase")
 local notify_util = require("review.util.notify")
 
 local function notify(msg, level) notify_util.legacy(msg, level) end
+
+-- Rebases this nvim is driving, by worktree path:
+--   { tab = tabpage }  the conflict tab is open
+--   { busy = true }    the tab was closed: continue / abort / push running
+-- A worktree that is not here was left by an earlier nvim (or a crash).
+local active = {}
 
 -- ---------------------------------------------------------- session sync
 
@@ -113,7 +123,7 @@ local function finish_with_push(job)
           "push of the rebased %s failed (origin/%s moved since the rebase started?): %s",
           source, source, res.error or "?"), vim.log.levels.WARN)
       end
-      rebase.cleanup(job.worktree)
+      rebase.cleanup(job.worktree, function() active[job.worktree] = nil end)
       if res.ok then sync_session(job.mr_ctx, head) end
     end)
   end)
@@ -128,15 +138,18 @@ local open_conflict_tab
 ---@param job ReviewRebaseJob
 local function on_tab_closed(job)
   local worktree = job.worktree
+  local function drop()
+    rebase.abort(worktree, function()
+      rebase.cleanup(worktree, function() active[worktree] = nil end)
+    end)
+  end
+  active[worktree] = { busy = true }
   rebase.check_state(worktree, function(state)
     if state.unmerged then
       -- User closed without resolving everything -> abort.
       notify(string.format("rebase of %s aborted (unmerged files left)", job.source),
         vim.log.levels.WARN)
-      rebase.abort(worktree, function()
-        rebase.cleanup(worktree)
-      end)
-      return
+      return drop()
     end
     -- All conflicts resolved (or none mid-rebase) -> continue.
     rebase.continue_rebase(worktree, function(res)
@@ -149,8 +162,7 @@ local function on_tab_closed(job)
       if not res.ok then
         notify("rebase --continue failed: " .. (res.error or "?"),
           vim.log.levels.ERROR)
-        rebase.abort(worktree, function() rebase.cleanup(worktree) end)
-        return
+        return drop()
       end
       finish_with_push(job)
     end)
@@ -199,6 +211,53 @@ open_conflict_tab = function(job)
     "rebase conflict on %s. Resolve, stage, then close this tab to continue (or close with conflicts to abort).",
     job.source))
   watch_tab(tabnr, job)
+  active[worktree] = { tab = tabnr }
+end
+
+---The source branch already has a rebase worktree: take the user to it
+---instead of starting another rebase.
+---  * its conflict tab is open in this nvim -> switch to that tab;
+---  * the tab was just closed, continue/push still running -> say so;
+---  * a rebase is stuck mid-way (earlier nvim, crash) -> reopen the conflict
+---    tab on it, with the lease git kept as the rebase's orig-head;
+---  * no rebase in it (leftover directory) -> remove it and start over.
+---@param job table  a ReviewRebaseJob without `lease`, filled in here
+---@param repo_root string
+---@param start fun()  starts a fresh rebase
+local function resume(job, repo_root, start)
+  local worktree = job.worktree
+  local a = active[worktree]
+  if a and a.tab and vim.api.nvim_tabpage_is_valid(a.tab) then
+    vim.api.nvim_set_current_tabpage(a.tab)
+    notify(string.format("rebase of %s is waiting for its conflicts: back on its tab", job.source))
+    return
+  end
+  if a and a.busy then
+    notify(string.format("rebase of %s is finishing (continue / push), wait for it", job.source))
+    return
+  end
+  rebase.check_state(worktree, function(state)
+    if state.in_progress then
+      if not state.orig_head then
+        notify(string.format(
+          "cannot tell where the interrupted rebase of %s started; remove %s and retry",
+          job.source, worktree), vim.log.levels.ERROR)
+        return
+      end
+      job.lease = state.orig_head
+      notify(string.format("resuming the interrupted rebase of %s", job.source))
+      return open_conflict_tab(job)
+    end
+    notify(string.format("removing a leftover rebase worktree of %s and starting over", job.source))
+    rebase.discard(repo_root, worktree, function(ok)
+      if not ok then
+        notify(string.format("cannot remove %s; remove it by hand and retry", worktree),
+          vim.log.levels.ERROR)
+        return
+      end
+      start()
+    end)
+  end)
 end
 
 -- ---------------------------------------------------------- entry point
@@ -219,27 +278,29 @@ function M.run(target_opts)
       notify("not inside a git repo", vim.log.levels.ERROR); return
     end
 
-    -- Refuse to stack rebases on the same branch.
-    local worktree = rebase.worktree_path(repo_root, source)
-    if rebase.worktree_exists(worktree) then
-      notify(string.format(
-        "rebase already in progress for %s (worktree at %s) — finish or remove it first",
-        source, worktree), vim.log.levels.WARN)
-      return
+    local function start()
+      notify_util.progress(string.format(
+        "rebasing origin/%s onto origin/%s (worktree)...", source, target))
+      rebase.start(repo_root, source, target, function(res)
+        local job = {
+          worktree = res.worktree, source = source, target = target,
+          lease = res.lease, mr_ctx = target_ctx,
+        }
+        if res.ok then return finish_with_push(job) end
+        if res.conflict then return open_conflict_tab(job) end
+        notify((res.error or "rebase failed"), vim.log.levels.ERROR)
+        if res.worktree then rebase.cleanup(res.worktree) end
+      end)
     end
 
-    notify_util.progress(string.format(
-      "rebasing origin/%s onto origin/%s (worktree)...", source, target))
-    rebase.start(repo_root, source, target, function(res)
-      local job = {
-        worktree = res.worktree, source = source, target = target,
-        lease = res.lease, mr_ctx = target_ctx,
-      }
-      if res.ok then return finish_with_push(job) end
-      if res.conflict then return open_conflict_tab(job) end
-      notify((res.error or "rebase failed"), vim.log.levels.ERROR)
-      if res.worktree then rebase.cleanup(res.worktree) end
-    end)
+    -- A rebase of this branch already has its worktree: never stack another
+    -- one, take the user to it.
+    local worktree = rebase.worktree_path(repo_root, source)
+    if rebase.worktree_exists(worktree) then
+      return resume({ worktree = worktree, source = source, target = target,
+        mr_ctx = target_ctx }, repo_root, start)
+    end
+    start()
   end)
 end
 
