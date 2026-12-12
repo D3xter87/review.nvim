@@ -10,10 +10,10 @@
 -- against the sha the rebase started from: anything pushed to the branch in
 -- the meantime makes it fail rather than be overwritten.
 --
--- On conflict we open a brand-new tab, set `:tcd` to the worktree, and
--- launch `:DiffviewOpen` (which auto-detects the merge state). The user
--- resolves and closes the tab — there is no separate continue/abort
--- subcommand:
+-- On conflict we launch `:DiffviewOpen -C<worktree>` (which opens its own
+-- tab and auto-detects the merge state), set `:tcd` to the worktree in that
+-- tab and watch it. The user resolves and closes the tab — there is no
+-- separate continue/abort subcommand:
 --
 --   * tab closed with no unmerged paths -> `git rebase --continue`
 --     (more conflicts re-open another tab; final success pushes & cleans up)
@@ -178,19 +178,23 @@ end
 ---@param job ReviewRebaseJob
 open_conflict_tab = function(job)
   local worktree = job.worktree
-  vim.cmd("tabnew")
-  local tabnr = vim.api.nvim_get_current_tabpage()
-  -- Tab-local cwd so user's other tabs aren't affected. fnameescape handles
-  -- spaces / special chars on Windows paths.
-  vim.cmd("tcd " .. vim.fn.fnameescape(worktree))
-  -- Diffview's merge_tool view (configured in plugins/git/diffview.lua) will
-  -- pick up the in-progress rebase automatically.
-  local ok, err = pcall(vim.cmd, "DiffviewOpen")
+  -- DiffviewOpen opens its own tab (`tab split`), so no `tabnew` before it:
+  -- that would leave an empty tab behind and the watcher on the wrong one.
+  -- `-C` points it at the worktree's repo; its merge_tool view picks up the
+  -- in-progress rebase automatically. fnameescape handles spaces / special
+  -- chars on Windows paths.
+  local ok, err = pcall(vim.cmd, "DiffviewOpen -C" .. vim.fn.fnameescape(worktree))
   if not ok then
+    -- Fallback: a plain tab to resolve the conflicts by hand.
+    vim.cmd("tabnew")
     notify("DiffviewOpen failed: " .. tostring(err) ..
       " — resolve conflicts under " .. worktree .. " then close the tab",
       vim.log.levels.WARN)
   end
+  -- The tab just opened, Diffview's or the fallback one. Tab-local cwd so
+  -- user's other tabs aren't affected.
+  local tabnr = vim.api.nvim_get_current_tabpage()
+  vim.cmd("tcd " .. vim.fn.fnameescape(worktree))
   notify(string.format(
     "rebase conflict on %s. Resolve, stage, then close this tab to continue (or close with conflicts to abort).",
     job.source))
