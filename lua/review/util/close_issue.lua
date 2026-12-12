@@ -1,5 +1,5 @@
 -- Closing references ("Closes PROJ-123", "Closes #12") in an MR/PR
--- description, written when "Close issue on merge" is ticked in the merge
+-- description, written when "Close issues" is ticked in the merge
 -- dialog.
 --
 -- The forge (or its issue-tracker integration) is what actually closes the

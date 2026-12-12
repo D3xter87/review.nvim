@@ -33,14 +33,23 @@ end
 
 M.CANCEL = "<Esc>/<C-c>/q=cancel"
 
+---The width `open` gives a float asked for `width` with `footer`: wide
+---enough for the key hints, as far as the screen goes. For content laid
+---out to the window's width before it opens.
+---@param width integer
+---@param footer string
+---@return integer
+function M.width(width, footer)
+  width = math.max(width, vim.fn.strdisplaywidth(footer) + 2)
+  return math.min(width, vim.o.columns - 4)
+end
+
 ---Opens `buf` in a centred, rounded float and focuses it.
 ---@param buf integer
 ---@param opts { title: string, footer: string, width: integer, height: integer, cursorline: boolean|nil, wrap: boolean|nil }
 ---@return integer win
 function M.open(buf, opts)
-  -- Wide enough for the key hints in the footer, as far as the screen goes.
-  local width = math.max(opts.width, vim.fn.strdisplaywidth(opts.footer) + 2)
-  width = math.min(width, vim.o.columns - 4)
+  local width = M.width(opts.width, opts.footer)
   local height = math.max(1, math.min(opts.height, vim.o.lines - 4))
   local win = vim.api.nvim_open_win(buf, true, {
     relative = "editor",

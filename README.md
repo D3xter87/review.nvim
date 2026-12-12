@@ -56,11 +56,11 @@ with feature parity.
   of the MR description in sync with the total: `refs PROJ-123-FEAT #time
   1h 30m` (source branch uppercased). Edited in place, never duplicated,
   and removed when the total hits zero.
-- `:ReviewMerge` opens a merge dialog with **Delete source branch /
-  Squash / Edit commit title / Edit commit description / Close issue on
-  merge** checkboxes and **Merge now / Set auto-merge** actions. The commit
-  title and description are separate options; each box shows its value,
-  `<Space>` ticks it as it is, `<CR>` / `e` ticks it and edits the value.
+- `:ReviewMerge` opens a merge dialog with **Title / Description / Close
+  issues / Delete source branch / Squash** checkboxes and **Merge now /
+  Set auto-merge** actions. The commit title and description start as the
+  forge's default; `<CR>` / `e` opens the forge's own text (the project's
+  merge or squash template) to change.
 - `:ReviewCreate [target]` opens an MR/PR from the checked-out branch in a
   dialog: **Target / Title / Description / Milestone / Assignees (you) /
   Reviewers / Labels / Draft / Open review after create** (plus **Delete
@@ -75,10 +75,11 @@ with feature parity.
 - `:ReviewClose` takes an optional farewell comment and can **delete the
   source branch** on the remote along with the close (not offered for
   forks or default / protected branches).
-- **One set of keys in every dialog and picker**: `<Space>` only toggles,
-  `<CR>` / `e` edits (a box with a value is ticked and its value edited),
-  `<CR>` on `▶` runs the action, `<Esc>` / `q` cancels — listed in each
-  float's footer.
+- **One layout and one set of keys in every dialog**: the branches on
+  top, then the values (text, choices), then the checkboxes, then the `▶`
+  actions. `<Space>` only toggles, `<CR>` / `e` edits (a box with a value
+  is ticked and its value edited), `<CR>` on `▶` runs the action, `<Esc>`
+  / `q` cancels — listed in each float's footer.
 - **Close issue on merge** writes a closing line per issue (`Closes
   PROJ-123`, `Closes #12`) into the MR/PR description right before merging,
   so the merge closes the issue too — on GitLab and GitHub alike. The issue

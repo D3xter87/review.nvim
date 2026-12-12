@@ -38,11 +38,16 @@ function M.build_remote(remote_info, cfg)
     base_url = string.format("%s://%s/api/v4", scheme, remote_info.host)
   end
 
+  -- GraphQL lives beside the REST API, not under it.
+  local graphql_url = base_url:gsub("/api/v4/?$", "/api/graphql")
+  if graphql_url == base_url then graphql_url = base_url:gsub("/+$", "") .. "/graphql" end
+
   return {
     host = remote_info.host,
     auth_host = auth_host,
     path = remote_info.path,
     base_url = base_url,
+    graphql_url = graphql_url,
     project_id = client.uri_encode(remote_info.path),
     headers = auth.headers_for("gitlab", token),
   }
@@ -768,6 +773,53 @@ function M.delete_branch(remote, branch, cb)
   end)
 end
 
+---"title\n\nbody" -> { title, body }: the first line, and the rest without
+---the blank lines that separate it. Exposed for tests.
+---@param message string|nil
+---@return { title: string, body: string }|nil
+function M._split_message(message)
+  if type(message) ~= "string" then return nil end
+  message = message:gsub("\r\n", "\n")
+  local title, rest = message:match("^([^\n]*)\n?(.*)$")
+  return { title = vim.trim(title or ""), body = vim.trim(rest or "") }
+end
+
+---The commit messages GitLab would write for this MR: the project's merge
+---and squash commit templates, filled in by GitLab itself (GraphQL
+---`defaultMergeCommitMessage` / `defaultSquashCommitMessage`).
+---@param cb fun(defaults: { merge: { title: string, body: string }|nil, squash: { title: string, body: string }|nil }|nil, err: string|nil)
+function M.fetch_merge_defaults(remote, iid, cb)
+  client.request({
+    url = remote.graphql_url,
+    method = "post",
+    headers = remote.headers,
+    body = vim.json.encode({
+      query = [[
+        query($path: ID!, $iid: String!) {
+          project(fullPath: $path) {
+            mergeRequest(iid: $iid) { defaultMergeCommitMessage defaultSquashCommitMessage }
+          }
+        }
+      ]],
+      variables = { path = remote.path, iid = tostring(iid) },
+    }),
+  }, function(res)
+    if not res.ok then return cb(nil, gl_error_detail(res) or res.err or "graphql request failed") end
+    local data = client.decode_json(res.body)
+    if not data then return cb(nil, "graphql: malformed response") end
+    if type(data.errors) == "table" and data.errors[1] then
+      return cb(nil, "graphql: " .. tostring(data.errors[1].message or "unknown error"))
+    end
+    local project = type(data.data) == "table" and data.data.project
+    local mr = type(project) == "table" and project.mergeRequest
+    if type(mr) ~= "table" then return cb(nil, "graphql: merge request not found") end
+    cb({
+      merge = M._split_message(nonempty(mr.defaultMergeCommitMessage)),
+      squash = M._split_message(nonempty(mr.defaultSquashCommitMessage)),
+    })
+  end)
+end
+
 ---Merge an MR (or schedule auto-merge).
 ---@param remote table
 ---@param iid string|number
@@ -778,6 +830,7 @@ end
 ---  commit_title: string|nil,          -- first line of the merge/squash commit
 ---  commit_body: string|nil,           -- the rest of its message
 ---  default_commit_title: string|nil,  -- title to use when only commit_body is given
+---  default_commit_body: string|nil,   -- body to use when only commit_title is given
 ---  sha: string|nil,
 ---}
 ---@param cb fun(ok: boolean, err: string|nil, mr: table|nil)
@@ -791,13 +844,16 @@ function M.merge_mr(remote, iid, opts, cb)
     payload.merge_when_pipeline_succeeds = true
   end
   -- GitLab takes the commit message as one string and, once given one, writes
-  -- nothing of its own. So a custom title alone means a message without a
-  -- body, and a custom body alone needs a title to sit under — its first
-  -- line would become the title otherwise.
+  -- nothing of its own. So the part not given is filled in with GitLab's own
+  -- default for it (default_commit_title / default_commit_body, read by
+  -- fetch_merge_defaults). Without those a custom title alone means a
+  -- message without a body, and a custom body alone sits under the fallback
+  -- title — its first line would become the title otherwise.
   local title = nonempty(opts.commit_title)
   local body = nonempty(opts.commit_body)
   if title or body then
     title = title or nonempty(opts.default_commit_title)
+    body = body or nonempty(opts.default_commit_body)
     local message = (title and body) and (title .. "\n\n" .. body) or title or body
     if opts.squash then
       payload.squash_commit_message = message

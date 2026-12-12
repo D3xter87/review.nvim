@@ -1741,6 +1741,40 @@ local function delete_branch(remote, branch, cb)
 end
 M.delete_branch = delete_branch
 
+---The commit title and description GitHub would write for this PR, for a
+---merge and for a squash -- what its merge box starts with, the repository
+---settings applied (GraphQL `viewerMergeHeadlineText` / `viewerMergeBodyText`).
+---@param cb fun(defaults: { merge: { title: string, body: string }|nil, squash: { title: string, body: string }|nil }|nil, err: string|nil)
+function M.fetch_merge_defaults(remote, n, cb)
+  local owner, name = (remote.owner_repo or ""):match("^([^/]+)/(.+)$")
+  if not owner then return cb(nil, "cannot tell owner/repo") end
+  M._graphql(remote, [[
+    query($owner: String!, $name: String!, $n: Int!) {
+      repository(owner: $owner, name: $name) {
+        pullRequest(number: $n) {
+          mergeTitle: viewerMergeHeadlineText(mergeType: MERGE)
+          mergeBody: viewerMergeBodyText(mergeType: MERGE)
+          squashTitle: viewerMergeHeadlineText(mergeType: SQUASH)
+          squashBody: viewerMergeBodyText(mergeType: SQUASH)
+        }
+      }
+    }
+  ]], { owner = owner, name = name, n = tonumber(n) }, function(data, err)
+    if not data then return cb(nil, err) end
+    local pr = type(data.repository) == "table" and data.repository.pullRequest
+    if type(pr) ~= "table" then return cb(nil, "graphql: pull request not found") end
+    local function part(title, body)
+      title, body = nullable(title), nullable(body)
+      if type(title) ~= "string" then return nil end
+      return { title = vim.trim(title), body = vim.trim(type(body) == "string" and body or "") }
+    end
+    cb({
+      merge = part(pr.mergeTitle, pr.mergeBody),
+      squash = part(pr.squashTitle, pr.squashBody),
+    })
+  end)
+end
+
 ---Merge a PR (or schedule auto-merge). `opts` is the same table the GitLab
 ---provider takes; GitHub accepts the commit title and description
 ---separately, so each is sent only when given and the other keeps GitHub's

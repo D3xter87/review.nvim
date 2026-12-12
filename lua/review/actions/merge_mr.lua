@@ -130,6 +130,49 @@ local function blocked_reason(mr)
   return nil
 end
 
+---Reads the forge's default commit messages in the background, once.
+---`get(squash, cb)` hands over the one for that choice -- `cb(nil)` when it
+---cannot be read -- waiting for the request when it is still on its way;
+---`loaded(squash)` returns it if it is already here. Exposed for tests.
+---@return { get: fun(squash: boolean, cb: fun(d: table|nil)), loaded: fun(squash: boolean): table|nil }
+function M._defaults_loader(provider, remote, iid)
+  local result, done, waiting = nil, false, {}
+  local failure  -- why the defaults could not be read, until reported once
+  local function report()
+    if not failure then return end
+    notify_util.warn("cannot read the default commit message: " .. failure)
+    failure = nil
+  end
+  local function pick(squash)
+    return result and result[squash and "squash" or "merge"] or nil
+  end
+  if type(provider.fetch_merge_defaults) == "function" then
+    provider.fetch_merge_defaults(remote, iid, function(defaults, err)
+      vim.schedule(function()
+        result, done = defaults, true
+        if not defaults then failure = tostring(err or "?") end
+        if #waiting > 0 then report() end
+        local list = waiting
+        waiting = {}
+        for _, w in ipairs(list) do w.cb(pick(w.squash)) end
+      end)
+    end)
+  else
+    done = true
+  end
+  return {
+    get = function(squash, cb)
+      if done then
+        report()
+        return cb(pick(squash))
+      end
+      notify_util.progress("reading the default commit message...")
+      table.insert(waiting, { squash = squash, cb = cb })
+    end,
+    loaded = function(squash) return done and pick(squash) or nil end,
+  }
+end
+
 function M.run(target_opts)
   controller.with_target(target_opts, function(target_ctx, err, is_ephemeral)
     if not target_ctx then
@@ -153,8 +196,14 @@ function M.run(target_opts)
     local closing = close_issue.existing(mr.description, template)
     local had_closing = #closing > 0
 
+    -- The forge's own commit title / description (merge and squash), read
+    -- once while the dialog is up: what <CR> on Title / Description starts
+    -- from, and what GitLab gets for the part not entered.
+    local commit_defaults = M._defaults_loader(target_ctx.provider, target_ctx.remote, mr.iid)
+
     merge_dialog.open({
       title = "Merge !" .. tostring(mr.iid),
+      commit_defaults = commit_defaults.get,
       header = ("%s -> %s"):format(mr.source_branch or "?", mr.target_branch or "?"),
       defaults = {
         delete_source = true,
@@ -176,11 +225,18 @@ function M.run(target_opts)
           -- Title and description of the merge (or squash) commit, each only
           -- when its box was ticked. How they reach the forge is the
           -- provider's business: GitHub takes them separately, GitLab wants
-          -- one message — hence the fallback title for "description only".
+          -- one message — hence the forge's own text (else the fallback
+          -- title) for the part not entered.
           commit_title = choices.commit_title,
           commit_body = choices.commit_body,
           default_commit_title = default_title,
         }
+        -- The forge's own text for the part not entered, once known.
+        local loaded = commit_defaults.loaded(choices.squash)
+        if loaded then
+          if loaded.title ~= "" then payload.default_commit_title = loaded.title end
+          payload.default_commit_body = loaded.body
+        end
 
         ---@param description_changed boolean  closing lines were just written
         local function do_merge(description_changed)

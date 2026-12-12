@@ -1,17 +1,21 @@
 -- The merge dialog: a form_dialog with five boxes and two actions, keys as
 -- in every dialog (see review.ui.float).
 --
--- Three boxes carry a value, shown on their line whether ticked or not:
---   "Edit commit title"        the first line of the merge (or squash)
---                              commit, opts.default_title to start with.
---   "Edit commit description"  everything below that line; nothing to start
---                              with unless opts.default_body is given.
---                              The two are independent -- either, both or
---                              neither. Unticked = whatever the forge would
---                              write there.
---   "Close issue on merge"     the issues to close, whatever the caller
---                              detected to start with, so it is always
---                              visible what would be closed.
+-- Three boxes carry a value, shown in the value column whether ticked or
+-- not -- the title and the issues wrapped over up to two lines, the
+-- description over four:
+--   "Title"         the first line of the merge (or squash) commit.
+--   "Description"   everything below that line.
+--                   Both start empty: "(forge default)", what the forge
+--                   writes itself. <CR> / e opens the input with the
+--                   forge's own text for the current Squash choice
+--                   (opts.commit_defaults; opts.default_title /
+--                   default_body when it cannot be read); submitting it
+--                   unchanged keeps the default. The two are independent
+--                   -- either, both or neither.
+--   "Close issues"  the issues to close, whatever the caller detected to
+--                   start with, so it is always visible what would be
+--                   closed.
 -- <Space> ticks one with the value it shows (a box with no value stays
 -- off); <CR> / e opens its input, and the box is ticked once something is
 -- entered there. The action lines never ask anything more -- they merge
@@ -26,9 +30,11 @@ local close_issue = require("review.util.close_issue")
 ---  title: string|nil,                              -- default "Merge MR"
 ---  header: string|string[]|nil,                    -- e.g. "feature -> develop"
 ---  defaults: { delete_source: boolean|nil, squash: boolean|nil }|nil,
----  default_title: string|nil,                      -- value of "Edit commit title"; sent only once ticked
----  default_body: string|nil,                       -- value of "Edit commit description"
----  close_issues: { refs: string[]|nil, checked: boolean|nil }|nil,  -- value / initial state of "Close issue on merge"
+---  commit_defaults: (fun(squash: boolean, cb: fun(d: { title: string, body: string }|nil)))|nil,
+---                                                  -- the forge's own commit title / description
+---  default_title: string|nil,                      -- "Title" prompt's start when the forge's is unknown
+---  default_body: string|nil,                       -- "Description" prompt's start, likewise
+---  close_issues: { refs: string[]|nil, checked: boolean|nil }|nil,  -- value / initial state of "Close issues"
 ---  blocked_reason: string|nil,                     -- shown in the header when present
 ---  on_submit: fun(action: "merge"|"auto_merge", choices: {
 ---    delete_source: boolean,
@@ -50,6 +56,17 @@ function M.open(opts)
   header = vim.deepcopy(header)
   if opts.blocked_reason then table.insert(header, "! " .. opts.blocked_reason) end
 
+  -- The forge's text for the Squash choice on screen, the caller's
+  -- fallback when there is none.
+  local function prefill(values, cb, part, fallback)
+    if not opts.commit_defaults then return cb(fallback, false) end
+    opts.commit_defaults(values.squash == true, function(d)
+      local text = d and d[part]
+      if text == nil or (part == "title" and text == "") then return cb(fallback, false) end
+      cb(text, true)
+    end)
+  end
+
   return form_dialog.open({
     title = opts.title or "Merge MR",
     header = header,
@@ -58,21 +75,27 @@ function M.open(opts)
         value = defaults.delete_source == true },
       { id = "squash", kind = "checkbox", label = "Squash commits",
         value = defaults.squash == true },
-      { id = "edit_title", kind = "checkbox", label = "Edit commit title", value = false,
+      { id = "edit_title", kind = "checkbox", label = "Title", value = false,
         input = {
-          value = opts.default_title or "",
+          value = "",
+          prefill = function(v, cb) prefill(v, cb, "title", opts.default_title) end,
           prompt = "Merge commit title",
           -- A title is one line by definition: line breaks become spaces.
           single_line = true,
-          off_note = "the forge default is used",
+          max_lines = 2,
+          empty = "(forge default)",
+          off_note = "the forge's commit title is used",
         } },
-      { id = "edit_body", kind = "checkbox", label = "Edit commit description", value = false,
+      { id = "edit_body", kind = "checkbox", label = "Description", value = false,
         input = {
-          value = opts.default_body or "",
+          value = "",
+          prefill = function(v, cb) prefill(v, cb, "body", opts.default_body) end,
           prompt = "Merge commit description",
-          off_note = "the forge default is used",
+          max_lines = 4,
+          empty = "(forge default)",
+          off_note = "the forge's commit description is used",
         } },
-      { id = "close_issue", kind = "checkbox", label = "Close issue on merge",
+      { id = "close_issue", kind = "checkbox", label = "Close issues",
         value = close_opts.checked == true and #refs > 0,
         input = {
           value = refs,
@@ -81,6 +104,7 @@ function M.open(opts)
           read = function(lines) return close_issue.parse_refs(table.concat(lines, "\n")) end,
           lines = function(value) return value end,
           show = function(value) return table.concat(value, ", ") end,
+          max_lines = 2,
         } },
     },
     actions = {

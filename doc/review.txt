@@ -195,7 +195,17 @@ Dialog keys ~
 
   In a picker <Space> ticks a line (in a single-choice one -- milestone,
   target branch -- it moves the tick there) and <CR> takes the ticks. A
-  text input submits with <C-s> (any mode) or <CR> (normal mode).
+  text input submits with <C-s> (any mode) or <CR> (normal mode); its
+  title says what it is for.
+
+  Every dialog is laid out the same way: what it is about (the branches)
+  at the top, then the fields with a value -- text, a choice from a list,
+  a box with a value -- then the plain boxes, then the action lines. The
+  fields are in two columns: the labels, then the values, all starting in
+  the same column. A long value is wrapped under itself rather than cut:
+  a title over up to two lines, a description or comment over four,
+  assignees, reviewers, labels and issues to close over two. "…" marks
+  what does not fit.
 
 ------------------------------------------------------------------------------
                                                                      *:Review*
@@ -328,9 +338,9 @@ Dialog keys ~
   Open the merge dialog (floating window) for the active session, the
   picked MR, or the target.
 
-  The dialog has five checkboxes -- Delete source branch, Squash commits,
-  Edit commit title, Edit commit description, Close issue on merge (see
-  |review-close-issue|) -- and two action lines:
+  The dialog has five checkboxes -- Title and Description (of the merge
+  commit), Close issues (see |review-close-issue|), Delete source branch,
+  Squash commits -- and two action lines:
 
     Merge now                       -- immediate `PUT /merge`.
     Set auto-merge (after pipeline) -- GitLab `merge_when_pipeline_succeeds`,
@@ -340,34 +350,29 @@ Dialog keys ~
   Keys as in every dialog, see |review-dialog-keys|. The header shows the
   branches, and why the forge would not merge yet when it says so.
 
-  "Edit commit title", "Edit commit description" and "Close issue on
-  merge" carry a value, shown on their line ticked or not. <Space> ticks
-  one with what it shows -- the default title as it is, say; <CR> or `e`
-  opens an input with it and ticks the box once something is entered
-  (entering nothing turns it off, cancelling leaves it as it was). A box
-  with nothing to show (the description, unless you entered one) stays
-  off on <Space>. The action lines merge exactly what is on screen and
-  never ask anything more.
+  Title, Description and Close issues carry a value, shown next to the
+  label ticked or not. The action lines merge exactly what is on screen
+  and never ask anything more.
 
-  The commit title and description are two independent options -- tick
-  either, both or neither. They apply to the squash commit when "Squash
-  commits" is ticked, to the merge commit otherwise.
+  Title and Description are the merge commit's (the squash commit's when
+  "Squash commits" is ticked), and start as "(forge default)": the text
+  the forge writes itself -- the project's merge / squash commit template
+  on GitLab, the repository's default merge message on GitHub. <Space>
+  has nothing to tick there. <CR> or `e` opens an input with the forge's
+  own text for the Squash choice on screen (read in the background when
+  the dialog opens; `{title} (!{iid})` for the title when it cannot be
+  read). Change it and the box is ticked with your text; submit it
+  unchanged and the default stays. After that the box shows your text,
+  <Space> switches between it and the default, and <CR> edits it again.
+  Line breaks typed into the title collapse into spaces. The two are
+  independent -- either, both or neither.
 
-    Edit commit title        the first line of the commit, prefilled with
-                             `{title} (!{iid})`. Line breaks typed here
-                             collapse into spaces.
-    Edit commit description  everything below the title; starts empty.
-
-  What an unticked one ends up as depends on the forge:
-
-    GitHub  takes the two separately, so the unticked one keeps GitHub's
-            own default.
-    GitLab  takes the message as one text and writes nothing of its own
-            once given one. A custom title alone therefore gives a commit
-            WITHOUT a description, and a custom description alone is put
-            under `{title} (!{iid})` instead of GitLab's default title.
-
-  With both unticked the forge's default message is used unchanged.
+  On GitHub the part you did not enter keeps GitHub's own default. GitLab
+  takes the message as one text and writes nothing of its own once given
+  one, so the plugin fills the part you did not enter with GitLab's
+  default for it. Should the defaults be unreadable, a custom title alone
+  gives a commit WITHOUT a description, and a custom description alone is
+  put under `{title} (!{iid})`.
 
   After a successful immediate merge, if the target was the active
   session, the local session (diffview tab + bottom panel) is torn down.
@@ -393,8 +398,9 @@ Dialog keys ~
                                                           *review-close-issue*
 Close issue on merge                            ~
 
-  The fourth checkbox of the |:ReviewMerge| dialog makes the merge close
-  one or more issues as well. The plugin does not close anything itself: it
+  The "Close issues" checkbox of the |:ReviewMerge| dialog makes the merge
+  close one or more issues as well. The plugin does not close anything
+  itself: it
   writes closing lines into the MR/PR description right before the merge
   call, and the forge (or its issue-tracker integration) acts on them when
   the MR merges. Works the same for GitLab and GitHub. >

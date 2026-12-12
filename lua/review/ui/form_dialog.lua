@@ -2,18 +2,27 @@
 -- of the plugin is one: :ReviewCreate, :ReviewClose, :ReviewMerge (through
 -- merge_dialog.lua).
 --
+-- The same layout everywhere: the header (which branches), the fields with
+-- a value (text, choice, a box with a value), the plain boxes, the action
+-- lines -- fields are put in that order whatever order they are given in.
+-- Two columns: the labels, then the values, every value starting in the
+-- same column; a long value is cut, or wrapped under itself with
+-- `max_lines`.
+--
 -- Field kinds:
 --   checkbox  a box. With `input` it carries a value as well (a commit
---             title, the issues to close): the line shows the value ticked
---             or not, so you can see what <Space> would accept.
+--             title, the issues to close), shown in the value column
+--             ticked or not, so you can see what <Space> would accept.
 --   text      a value typed into an input_prompt; the line shows its first
---             line, cut at 40 characters. `single_line` joins what was
---             typed into one line (titles).
+--             line, cut at 40 characters -- or with `max_lines` all of it,
+--             wrapped to the window over up to that many lines (titles 2,
+--             descriptions 4). `single_line` joins what was typed into one
+--             line (titles).
 --   choice    `field.pick(current, set)` picks the value; `set(value, hint,
 --             display)` stores it and redraws; `set(nil)` keeps the old one
 --             (a cancelled picker). A value that is not a string (a list, a
 --             record, false for none) needs `display`, the text shown for it
---             ("" shows `empty`).
+--             ("" shows `empty`). `max_lines` as for text.
 -- A field with `hidden = true` is neither drawn nor returned.
 --
 -- Keys (the same in every dialog, see review.ui.float):
@@ -46,6 +55,13 @@ local notify_util = require("review.util.notify")
 ---@field lines (fun(value: any): string[])|nil     value -> prompt prefill (default: its lines)
 ---@field show (fun(value: any): string)|nil        value -> the line (default: first line, cut)
 ---@field off_note string|nil           added to the "nothing entered" warning
+---@field empty string|nil              shown while there is no value (default "(none)")
+---@field prefill (fun(values: table, cb: fun(text: any, is_default: boolean|nil)))|nil
+---                                     with no value yet: what the prompt starts with.
+---                                     `is_default`: it is what the forge would use anyway,
+---                                     so submitting it unchanged leaves the box off.
+---@field max_lines integer|nil         the value wrapped to the window's width over at
+---                                     most this many lines (default: first line, cut)
 
 ---@class ReviewFormField
 ---@field id string
@@ -56,6 +72,9 @@ local notify_util = require("review.util.notify")
 ---@field hint string|nil      shown after the value (choice / text)
 ---@field display string|nil   shown instead of the value (choice)
 ---@field empty string|nil     shown when a text value is empty (default "(none)")
+---@field max_lines integer|nil  text / choice: the value wrapped to the window's
+---                            width over at most this many lines (default: its
+---                            first line, cut at 40 characters)
 ---@field single_line boolean|nil
 ---@field prompt string|nil    input_prompt title for a text field (default: label)
 ---@field pick (fun(current: any, set: fun(value: any, hint: string|nil)))|nil
@@ -70,6 +89,55 @@ local function short(value)
   local first = (value or ""):match("^[^\r\n]*")
   local cut = vim.fn.strcharpart(first, 0, 40)
   return cut .. (cut ~= value and "…" or "")
+end
+
+---`text` wrapped at word boundaries into lines of at most `width` cells,
+---at most `max` of them; a cut ends in "…". Blank lines are left out (the
+---preview is short), runs of spaces collapse, a word wider than a line is
+---broken. Exposed for tests.
+---@param text string
+---@param width integer
+---@param max integer
+---@return string[]
+function M._wrap(text, width, max)
+  width = math.max(width, 2)
+  local out, cut = {}, false
+  local function emit(line)
+    if #out == max then cut = true; return end
+    table.insert(out, line)
+  end
+  for _, para in ipairs(vim.split(text, "\r?\n")) do
+    local line = ""
+    for word in para:gmatch("%S+") do
+      while vim.fn.strdisplaywidth(word) > width do
+        if line ~= "" then emit(line); line = "" end
+        local n = vim.fn.strchars(word)
+        local take = n
+        while take > 1 and vim.fn.strdisplaywidth(vim.fn.strcharpart(word, 0, take)) > width do
+          take = take - 1
+        end
+        emit(vim.fn.strcharpart(word, 0, take))
+        word = vim.fn.strcharpart(word, take)
+      end
+      if line == "" then
+        line = word
+      elseif vim.fn.strdisplaywidth(line .. " " .. word) <= width then
+        line = line .. " " .. word
+      else
+        emit(line)
+        line = word
+      end
+    end
+    if line ~= "" then emit(line) end
+  end
+  if cut and #out > 0 then
+    local last = out[#out]
+    while vim.fn.strdisplaywidth(last .. "…") > width and vim.fn.strchars(last) > 0 do
+      last = vim.fn.strcharpart(last, 0, vim.fn.strchars(last) - 1)
+    end
+    out[#out] = last .. "…"
+  end
+  return out
 end
 
 ---Typed lines -> text: one line (titles) or the trimmed block.
@@ -96,17 +164,29 @@ end
 ---`values[id]` is the field's value; for a checkbox with `input` it is the
 ---input's value when ticked and false when not.
 function M.open(opts)
-  local fields = {}
+  -- One order in every dialog: the fields with a value (text, choice, a box
+  -- with a value) first, the plain boxes after them, each group in the
+  -- order given.
+  local fields, boxes = {}, {}
   for _, f in ipairs(opts.fields or {}) do
-    if not f.hidden then table.insert(fields, vim.deepcopy(f)) end
+    if not f.hidden then
+      table.insert((f.kind == "checkbox" and not f.input) and boxes or fields, vim.deepcopy(f))
+    end
   end
+  vim.list_extend(fields, boxes)
   local by_id = {}
   for _, f in ipairs(fields) do by_id[f.id] = f end
 
+  -- Two columns: labels, then values, all starting in one column. A box
+  -- with a value has its box in the label column ("[x] Title");
+  -- a plain box has no value and takes no part.
   local label_width, has_box = 0, false
   for _, f in ipairs(fields) do
     if f.kind == "checkbox" then
       has_box = true
+      if f.input then
+        label_width = math.max(label_width, vim.fn.strdisplaywidth("[ ] " .. f.label))
+      end
     else
       label_width = math.max(label_width, vim.fn.strdisplaywidth(f.label))
     end
@@ -139,22 +219,59 @@ function M.open(opts)
     return type(h) == "table" and h or {}
   end
 
-  local function field_line(f)
+  local hints = {}
+  if has_box then table.insert(hints, "<Space>=toggle") end
+  if #fields > 0 then table.insert(hints, "<CR>/e=edit") end
+  table.insert(hints, "<CR> on ▶=run")
+  table.insert(hints, float.CANCEL)
+  local footer = float.footer(hints)
+  local width = float.width(math.max(60, math.floor(vim.o.columns * 0.5)), footer)
+
+  ---`prefix` and `text` wrapped after it, continuation lines indented to
+  ---line up under the text.
+  ---@return string[]
+  local function wrapped_after(prefix, text, max)
+    local indent = vim.fn.strdisplaywidth(prefix)
+    -- One cell spare: the cursor sits past the end of a full line.
+    local out = {}
+    for i, line in ipairs(M._wrap(text, width - indent - 1, max)) do
+      table.insert(out, (i == 1 and prefix or string.rep(" ", indent)) .. line)
+    end
+    return out
+  end
+
+  ---`label` and `value` in the two columns: the label padded so that every
+  ---value starts in the same column, the value cut (or, with `max`,
+  ---wrapped), `empty` in its place when there is none.
+  ---@return string[]
+  local function columns(label, value, max, empty, hint)
+    local pad = string.rep(" ", label_width - vim.fn.strdisplaywidth(label))
+    local prefix = string.format("    %s:%s  ", label, pad)
+    hint = (hint and hint ~= "") and ("  " .. hint) or ""
+    if value ~= "" and max then
+      local out = wrapped_after(prefix, value, max)
+      out[#out] = out[#out] .. hint
+      return out
+    end
+    return { prefix .. (value ~= "" and short(value) or (empty or "(none)")) .. hint }
+  end
+
+  ---The field's lines: one, or its value over several (see max_lines).
+  ---@return string[]
+  local function field_lines(f)
     if f.kind == "checkbox" then
-      local text = string.format("    %s %s", f.value and "[x]" or "[ ]", f.label)
+      local box = (f.value and "[x] " or "[ ] ") .. f.label
       local inp = f.input
-      if inp and not is_empty(inp.value) then
-        text = text .. ": " .. (inp.show and inp.show(inp.value) or short(inp.value))
+      if not inp then return { "    " .. box } end
+      local value = ""
+      if not is_empty(inp.value) then
+        value = inp.show and inp.show(inp.value) or inp.value
       end
-      return text
+      return columns(box, value, inp.max_lines, inp.empty)
     end
     local value = f.display
     if value == nil then value = type(f.value) == "string" and f.value or "" end
-    local shown = value ~= "" and short(value) or (f.empty or "(none)")
-    local pad = string.rep(" ", label_width - vim.fn.strdisplaywidth(f.label))
-    local text = string.format("    %s:%s  %s", f.label, pad, shown)
-    if f.hint and f.hint ~= "" then text = text .. "  " .. f.hint end
-    return text
+    return columns(f.label, value, f.max_lines, f.empty, f.hint)
   end
 
   local win
@@ -176,7 +293,10 @@ function M.open(opts)
     local header = header_lines()
     for _, h in ipairs(header) do push("  " .. h, { kind = "info" }) end
     if #header > 0 then push("", { kind = "info" }) end
-    for _, f in ipairs(fields) do push(field_line(f), { kind = "field", id = f.id }) end
+    for _, f in ipairs(fields) do
+      -- Every line of a field leads to it: <CR> on a continuation edits it.
+      for _, text in ipairs(field_lines(f)) do push(text, { kind = "field", id = f.id }) end
+    end
     push("", { kind = "info" })
     for _, a in ipairs(opts.actions or {}) do
       push(string.format("    ▶ %s", a.label), { kind = "action", id = a.id })
@@ -201,16 +321,10 @@ function M.open(opts)
   end
   render()
 
-  local hints = {}
-  if has_box then table.insert(hints, "<Space>=toggle") end
-  if #fields > 0 then table.insert(hints, "<CR>/e=edit") end
-  table.insert(hints, "<CR> on ▶=run")
-  table.insert(hints, float.CANCEL)
-
   win = float.open(buf, {
     title = opts.title or "Form",
-    footer = float.footer(hints),
-    width = math.max(60, math.floor(vim.o.columns * 0.5)),
+    footer = footer,
+    width = width,
     height = math.min(#line_targets, math.floor(vim.o.lines * 0.6)),
   })
 
@@ -254,12 +368,18 @@ function M.open(opts)
   -- A box with a value: prompt for it (prefilled with what it shows) and
   -- tick the box once something is entered. Entering nothing turns it off;
   -- cancelling leaves it as it was.
-  local function edit_input(f)
+  local function read_input(inp, lines)
+    if inp.read then return inp.read(lines) end
+    return read_text(lines, inp.single_line)
+  end
+
+  local function to_lines(inp, value)
+    return inp.lines and inp.lines(value) or vim.split(value, "\r?\n")
+  end
+
+  ---@param prefilled any  the forge's default the prompt starts with
+  local function prompt_input(f, prefill, prefilled)
     local inp = f.input
-    local prefill
-    if not is_empty(inp.value) then
-      prefill = inp.lines and inp.lines(inp.value) or vim.split(inp.value, "\r?\n")
-    end
     input_prompt.open({
       title = inp.prompt or f.label,
       filetype = inp.filetype,
@@ -267,8 +387,12 @@ function M.open(opts)
       on_submit = function(lines)
         refocus()
         if closed() then return end
-        local value
-        if inp.read then value = inp.read(lines) else value = read_text(lines, inp.single_line) end
+        local value = read_input(inp, lines)
+        -- Looked at and left as it was: the box stays off, so the forge
+        -- writes it itself (on GitLab a lone title would drop the rest).
+        if prefilled ~= nil and vim.deep_equal(value, prefilled) then
+          return notify_util.warn(("\"%s\" unchanged - the default is used"):format(f.label))
+        end
         if is_empty(value) then
           f.value = false
           render()
@@ -281,6 +405,30 @@ function M.open(opts)
       end,
       on_cancel = refocus,
     })
+  end
+
+  -- A box with a value: prompt for it -- prefilled with its value, or with
+  -- nothing entered yet with what `inp.prefill` gives (the forge's default,
+  -- possibly still on its way) -- and tick it once something is entered.
+  local prefilling = false
+  local function edit_input(f)
+    local inp = f.input
+    if not is_empty(inp.value) or not inp.prefill then
+      return prompt_input(f, not is_empty(inp.value) and to_lines(inp, inp.value) or nil)
+    end
+    -- One prompt at a time, even with several waiting for their text.
+    if prefilling then return end
+    prefilling = true
+    inp.prefill(values(), function(text, is_default)
+      vim.schedule(function()
+        prefilling = false
+        if closed() then return end
+        refocus()
+        if is_empty(text) then return prompt_input(f, nil) end
+        local lines = to_lines(inp, text)
+        prompt_input(f, lines, is_default and read_input(inp, lines) or nil)
+      end)
+    end)
   end
 
   local function edit_field(f)

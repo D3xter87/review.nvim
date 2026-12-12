@@ -98,7 +98,7 @@ local defaults = {
     enabled = false,
   },
 
-  -- "Close issue on merge" in the :ReviewMerge dialog adds one line per issue
+  -- "Close issues" in the :ReviewMerge dialog adds one line per issue
   -- to the MR/PR description before merging. `template` is that line, with
   -- %s standing for the issue reference (PROJ-123, #12). The default is the
   -- closing keyword GitLab and GitHub both understand; change it when your

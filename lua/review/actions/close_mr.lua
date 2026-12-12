@@ -82,7 +82,8 @@ function M.run(target_opts)
           start = "first_action",
           fields = {
             { id = "comment", kind = "text", label = "Comment", value = "",
-              empty = "(none - close silently)", prompt = "Comment posted before closing" },
+              empty = "(none - close silently)", prompt = "Comment posted before closing",
+              max_lines = 4 },
             { id = "delete_source", kind = "checkbox", value = false, hidden = not can_delete,
               label = "Delete source branch origin/" .. tostring(source) },
           },
