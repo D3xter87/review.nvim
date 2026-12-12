@@ -154,6 +154,8 @@ function M.run(target_opts)
     local had_closing = #closing > 0
 
     merge_dialog.open({
+      title = "Merge !" .. tostring(mr.iid),
+      header = ("%s -> %s"):format(mr.source_branch or "?", mr.target_branch or "?"),
       defaults = {
         delete_source = true,
         squash = mr.squash == true,

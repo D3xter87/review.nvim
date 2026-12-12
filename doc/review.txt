@@ -17,6 +17,7 @@ CONTENTS                                                     *review-contents*
        :ReviewOpen ...................................... |:ReviewOpen|
        :ReviewApprove / :ReviewRevoke ................... |:ReviewApprove|
        Pending review (start / submit / discard) ........ |review-pending|
+       Dialog keys ...................................... |review-dialog-keys|
        :ReviewMerge ..................................... |:ReviewMerge|
        Close issue on merge ............................. |review-close-issue|
        :ReviewRebase .................................... |:ReviewRebase|
@@ -173,6 +174,29 @@ All action commands accept `[branch|!iid]` as an argument unless noted.
                  completion).
   - `!<iid>`  -- target a specific MR/PR by its internal id, e.g. `!319`.
 
+Dialog keys ~
+                                                          *review-dialog-keys*
+  The dialogs (|:ReviewMerge|, |:ReviewCreate|, |:ReviewClose|), the
+  pickers they and the Info panel open, and the text inputs share one set
+  of keys, listed in each float's footer:
+
+    <Space>            toggle the box under the cursor -- only toggle.
+                       A box that carries a value (a commit title, the
+                       issues to close) shows it ticked or not, and
+                       <Space> ticks it with that value as it is. One with
+                       no value yet stays off: enter one with <CR>.
+    <CR> / e           edit what is under the cursor: a text input, a
+                       picker; a box with a value opens its input and is
+                       ticked once something is entered there (entering
+                       nothing turns it off, cancelling leaves it as it
+                       was); a plain box flips.
+    <CR>               on an action line (`▶`): run it.
+    <Esc> / <C-c> / q  cancel.
+
+  In a picker <Space> ticks a line (in a single-choice one -- milestone,
+  target branch -- it moves the tick there) and <CR> takes the ticks. A
+  text input submits with <C-s> (any mode) or <CR> (normal mode).
+
 ------------------------------------------------------------------------------
                                                                      *:Review*
 :Review [{branch}|!{iid}]                       ~
@@ -313,15 +337,17 @@ All action commands accept `[branch|!iid]` as an argument unless noted.
                                        GitHub `enablePullRequestAutoMerge`
                                        (GraphQL).
 
-  Inside the dialog: `<Space>` toggle, `<CR>` activate (toggle on
-  checkbox / submit on action), `<Esc>`/`<C-c>`/`q` cancel.
+  Keys as in every dialog, see |review-dialog-keys|. The header shows the
+  branches, and why the forge would not merge yet when it says so.
 
-  Ticking "Edit commit title", "Edit commit description" or "Close issue on
-  merge" opens an input right away. The box ends up ticked only when the
-  input is submitted non-empty; cancelling it leaves the box as it was.
-  Untick and tick again to edit what you entered. The checkbox line shows
-  the text / the issues, so the action lines merge exactly what is on
-  screen and never ask anything more.
+  "Edit commit title", "Edit commit description" and "Close issue on
+  merge" carry a value, shown on their line ticked or not. <Space> ticks
+  one with what it shows -- the default title as it is, say; <CR> or `e`
+  opens an input with it and ticks the box once something is entered
+  (entering nothing turns it off, cancelling leaves it as it was). A box
+  with nothing to show (the description, unless you entered one) stays
+  off on <Space>. The action lines merge exactly what is on screen and
+  never ask anything more.
 
   The commit title and description are two independent options -- tick
   either, both or neither. They apply to the squash commit when "Squash
@@ -384,13 +410,13 @@ Close issue on merge                            ~
   such as `proj-123` -- gives nothing, and the list starts empty. Other
   sources plug in through `close_issue.detect`, see "Hooks" below.
 
-  Ticking the box opens an input with that list, one issue per line. Replace
-  it, delete it, or add more -- an MR may close several issues. Commas and
-  spaces separate issues too. A bare number becomes `#N`, a tracker key is
-  uppercased, anything else (`group/project#5`, a full issue URL) is kept as
-  typed. The box is ticked only when the list names at least one issue, so
-  with nothing detected you have to type one. Untick and tick again to edit
-  the list.
+  <Space> ticks the box with that list as it is. <CR> (or `e`) opens an
+  input with it, one issue per line. Replace it, delete it, or add more --
+  an MR may close several issues. Commas and spaces separate issues too. A
+  bare number becomes `#N`, a tracker key is uppercased, anything else
+  (`group/project#5`, a full issue URL) is kept as typed. The box is ticked
+  only when the list names at least one issue, so with nothing detected
+  <Space> leaves it off and you have to type one.
 
   What is written ~
 
@@ -617,8 +643,8 @@ Close issue on merge                            ~
   the detected base first, then the default branch, then the rest. <CR> on
   Title / Description opens an input; a branch with one commit prefills
   both from that commit, more commits give a title made of the branch name.
-  <Space> / <CR> toggles a checkbox. The title is required. To start from
-  a title of your own, see |review-create-title|.
+  Keys as in every dialog, see |review-dialog-keys|. The title is
+  required. To start from a title of your own, see |review-create-title|.
 
   <CR> on Milestone / Assignees / Reviewers / Labels opens a picker (the
   list is loaded on that first <CR> and kept until the dialog closes):
