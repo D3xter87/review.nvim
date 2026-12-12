@@ -697,26 +697,52 @@ end
 ---Options the :ReviewCreate dialog may offer on this forge.
 M.create_fields = { delete_source = true, squash = true }
 
----Opens a new MR. Draft is encoded GitLab-style, as a "Draft: " title prefix.
+---The logged-in user, in the shape of the member list (`fetch_members`).
 ---@param remote table
----@param f { source_branch: string, target_branch: string, title: string,
----  description: string|nil, draft: boolean|nil, delete_source: boolean|nil, squash: boolean|nil }
----@param cb fun(ok: boolean, err: string|nil, mr: table|nil)
-function M.create_mr(remote, f, cb)
+---@param cb fun(user: { id: integer, username: string, name: string }|nil, err: string|nil)
+function M.fetch_current_user(remote, cb)
+  get_current_user(remote, function(u, err)
+    if not u then return cb(nil, err) end
+    cb({ id = u.id, username = u.username or "?", name = u.username or "?" })
+  end)
+end
+
+---The POST /merge_requests body for `create_mr`. Milestone, people and
+---labels go in only when set: an empty list is left out rather than sent.
+---Draft is encoded GitLab-style, as a "Draft: " title prefix. Exposed for tests.
+---@param f table  see create_mr
+---@return table
+function M._create_body(f)
   local title = f.title
   if f.draft and not title:match("^[Dd]raft:%s") then title = "Draft: " .. title end
+  local body = {
+    source_branch = f.source_branch,
+    target_branch = f.target_branch,
+    title = title,
+    description = f.description or "",
+    remove_source_branch = f.delete_source == true,
+    squash = f.squash == true,
+  }
+  if f.milestone_id then body.milestone_id = f.milestone_id end
+  if f.assignee_ids and #f.assignee_ids > 0 then body.assignee_ids = f.assignee_ids end
+  if f.reviewer_ids and #f.reviewer_ids > 0 then body.reviewer_ids = f.reviewer_ids end
+  if f.labels and #f.labels > 0 then body.labels = table.concat(f.labels, ",") end
+  return body
+end
+
+---Opens a new MR, milestone, assignees, reviewers and labels included.
+---@param remote table
+---@param f { source_branch: string, target_branch: string, title: string,
+---  description: string|nil, draft: boolean|nil, delete_source: boolean|nil, squash: boolean|nil,
+---  milestone_id: integer|nil, assignee_ids: integer[]|nil, reviewer_ids: integer[]|nil,
+---  labels: string[]|nil }
+---@param cb fun(ok: boolean, err: string|nil, mr: table|nil)
+function M.create_mr(remote, f, cb)
   client.request({
     url = string.format("%s/projects/%s/merge_requests", remote.base_url, remote.project_id),
     method = "post",
     headers = remote.headers,
-    body = vim.json.encode({
-      source_branch = f.source_branch,
-      target_branch = f.target_branch,
-      title = title,
-      description = f.description or "",
-      remove_source_branch = f.delete_source == true,
-      squash = f.squash == true,
-    }),
+    body = vim.json.encode(M._create_body(f)),
   }, function(res)
     -- The 409 "Another open merge request already exists" lives in the body.
     if not res.ok then return cb(false, gl_error_detail(res) or res.err or "failed to create MR") end
@@ -1007,16 +1033,21 @@ function M.fetch_labels(remote, cb)
   end)
 end
 
+---Active milestones of the project and of its parent groups (sprints are
+---often group milestones). `include_ancestors` replaced the deprecated
+---`include_parent_milestones`; an instance older than it lists the
+---project's own only.
 function M.fetch_milestones(remote, cb)
-  fetch_paginated(remote, "/milestones", { state = "active" }, function(list, err)
-    if not list then return cb(nil, err) end
-    local out = {}
-    for _, m in ipairs(list) do
-      local nm = normalize_milestone(m)
-      if nm then table.insert(out, nm) end
-    end
-    cb(out)
-  end)
+  fetch_paginated(remote, "/milestones", { state = "active", include_ancestors = "true" },
+    function(list, err)
+      if not list then return cb(nil, err) end
+      local out = {}
+      for _, m in ipairs(list) do
+        local nm = normalize_milestone(m)
+        if nm then table.insert(out, nm) end
+      end
+      cb(out)
+    end)
 end
 
 ---Lists repository branches (just names). Used as the option list for the

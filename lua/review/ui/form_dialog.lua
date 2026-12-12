@@ -7,9 +7,16 @@
 --   text      <CR> opens an input_prompt prefilled with the value; the line
 --             shows its first line, cut at 40 characters. `single_line`
 --             joins what was typed into one line (titles).
---   choice    <CR> calls `field.pick(current, set)`; `set(value, hint)`
---             stores the new value and redraws.
+--   choice    <CR> calls `field.pick(current, set)`; `set(value, hint,
+--             display)` stores the new value and redraws; `set(nil)` keeps
+--             the old one (a cancelled picker). A value that is not a
+--             string (a list, a record, false for none) needs `display`,
+--             the text shown for it ("" shows `empty`).
 -- A field with `hidden = true` is neither drawn nor returned.
+--
+-- `header` is a string, a list of lines, or a function of the current
+-- values returning the lines; `refresh()` on the third value `open`
+-- returns redraws it (and resizes the float) once what it reads changed.
 --
 -- Keys:
 --   <CR> on an action line   submit (after `validate`, when given)
@@ -26,6 +33,7 @@ local notify_util = require("review.util.notify")
 ---@field label string
 ---@field value any            boolean for checkbox, string otherwise
 ---@field hint string|nil      shown after the value (choice / text)
+---@field display string|nil   shown instead of the value (choice)
 ---@field empty string|nil     shown when a text value is empty (default "(none)")
 ---@field single_line boolean|nil
 ---@field prompt string|nil    input_prompt title for a text field (default: label)
@@ -34,7 +42,7 @@ local notify_util = require("review.util.notify")
 
 ---@param opts {
 ---  title: string,
----  header: string|nil,                 -- first line inside the float
+---  header: string|string[]|(fun(values: table): string[])|nil,  -- lines above the fields
 ---  fields: ReviewFormField[],
 ---  actions: { id: string, label: string }[],
 ---  start: "first_field"|"first_action"|nil,  -- where the cursor starts (default first_field)
@@ -70,7 +78,31 @@ function M.open(opts)
     return cut .. (cut ~= value and "…" or "")
   end
 
+  local function values()
+    local out = {}
+    for _, f in ipairs(fields) do out[f.id] = f.value end
+    return out
+  end
+
+  local function header_lines()
+    local h = opts.header
+    if type(h) == "function" then
+      local ok, res = pcall(h, values())
+      h = ok and res or nil
+    end
+    if type(h) == "string" then return { h } end
+    return type(h) == "table" and h or {}
+  end
+
+  local win
   local function render()
+    if not vim.api.nvim_buf_is_valid(buf) then return end
+    -- A header that changes height shifts every line below it: keep the
+    -- cursor on the field (or action) it was on, not on its line number.
+    local under_cursor
+    if win and vim.api.nvim_win_is_valid(win) then
+      under_cursor = line_targets[vim.api.nvim_win_get_cursor(win)[1]]
+    end
     local lines = {}
     line_targets = {}
     local function push(text, target)
@@ -78,16 +110,16 @@ function M.open(opts)
       line_targets[#lines] = target
     end
 
-    if opts.header then
-      push("  " .. opts.header, { kind = "info" })
-      push("", { kind = "info" })
-    end
+    local header = header_lines()
+    for _, h in ipairs(header) do push("  " .. h, { kind = "info" }) end
+    if #header > 0 then push("", { kind = "info" }) end
     for _, f in ipairs(fields) do
       local text
       if f.kind == "checkbox" then
         text = string.format("    %s %s", f.value and "[x]" or "[ ]", f.label)
       else
-        local value = f.value or ""
+        local value = f.display
+        if value == nil then value = type(f.value) == "string" and f.value or "" end
         local shown = value ~= "" and short(value) or (f.empty or "(none)")
         local pad = string.rep(" ", label_width - vim.fn.strdisplaywidth(f.label))
         text = string.format("    %s:%s  %s", f.label, pad, shown)
@@ -103,6 +135,29 @@ function M.open(opts)
     vim.api.nvim_set_option_value("modifiable", true, { buf = buf })
     vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
     vim.api.nvim_set_option_value("modifiable", false, { buf = buf })
+
+    -- A header that grows or shrinks must not push the actions out of view.
+    if win and vim.api.nvim_win_is_valid(win) then
+      local height = math.min(#lines, math.floor(vim.o.lines * 0.6))
+      if height ~= vim.api.nvim_win_get_height(win) then
+        local cfg = vim.api.nvim_win_get_config(win)
+        vim.api.nvim_win_set_config(win, {
+          relative = "editor",
+          row = math.floor((vim.o.lines - height) / 2),
+          col = cfg.col,
+          width = cfg.width,
+          height = height,
+        })
+      end
+      if under_cursor and under_cursor.kind ~= "info" then
+        for i, t in ipairs(line_targets) do
+          if t.kind == under_cursor.kind and t.id == under_cursor.id then
+            pcall(vim.api.nvim_win_set_cursor, win, { i, 0 })
+            break
+          end
+        end
+      end
+    end
   end
   render()
 
@@ -111,7 +166,7 @@ function M.open(opts)
   local row = math.floor((vim.o.lines - height) / 2)
   local col = math.floor((vim.o.columns - width) / 2)
 
-  local win = vim.api.nvim_open_win(buf, true, {
+  win = vim.api.nvim_open_win(buf, true, {
     relative = "editor",
     width = width,
     height = height,
@@ -181,12 +236,6 @@ function M.open(opts)
     })
   end
 
-  local function values()
-    local out = {}
-    for _, f in ipairs(fields) do out[f.id] = f.value end
-    return out
-  end
-
   local function activate_field(f, from_space)
     if f.kind == "checkbox" then
       f.value = not f.value
@@ -195,12 +244,13 @@ function M.open(opts)
     if from_space then return end
     if f.kind == "text" then return edit_text(f) end
     if f.kind == "choice" and f.pick then
-      f.pick(f.value, function(value, hint)
+      f.pick(f.value, function(value, hint, display)
         vim.schedule(function()
           refocus()
           if closed or value == nil then return end
           f.value = value
           f.hint = hint
+          f.display = display
           render()
         end)
       end)
@@ -249,7 +299,12 @@ function M.open(opts)
     end,
   })
 
-  return buf, win
+  return buf, win, {
+    refresh = function()
+      if not closed then render() end
+    end,
+    is_open = function() return not closed end,
+  }
 end
 
 return M

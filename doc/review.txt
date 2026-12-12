@@ -588,22 +588,50 @@ Close issue on merge                            ~
   A dialog follows: >
 
     Source: feature/foo
+    3 commits · 7 files (+120 -34)
+    ⚠ 2 commits behind develop
+    ⚠ conflicts with develop
 
       Target:       develop  (base)
       Title:        Add foo
       Description:  (none)
+      Milestone:    (none)
+      Assignees:    @you
+      Reviewers:    (none)
+      Labels:       (none)
       [ ] Draft
       [x] Delete source branch after merge
       [ ] Squash commits on merge
+      [ ] Open review after create
 
       ▶ Create MR
 <
+  The lines under Source tell what the MR would bring, counted from the
+  local `origin/<branch>` and `origin/<target>` (no fetch): its commits and
+  diffstat, how many commits of the target it lacks (rebase first?), and
+  whether it conflicts with the target (`git merge-tree --write-tree`, git
+  2.38+; older git leaves that line out). A branch with nothing ahead of
+  the target says so. Picking another target counts again.
+
   <CR> on Target opens a |vim.ui.select| picker of the remote branches:
   the detected base first, then the default branch, then the rest. <CR> on
   Title / Description opens an input; a branch with one commit prefills
   both from that commit, more commits give a title made of the branch name.
   <Space> / <CR> toggles a checkbox. The title is required. To start from
   a title of your own, see |review-create-title|.
+
+  <CR> on Milestone / Assignees / Reviewers / Labels opens a picker (the
+  list is loaded on that first <CR> and kept until the dialog closes):
+  <Space> ticks, <CR> takes the ticks, <Esc> leaves the field as it was.
+  Milestone is one of the open milestones (on GitLab the parent groups'
+  ones too), or "(none)". Assignees start with you; you are
+  first in the list. Reviewers leave you out. Labels are the project's.
+  On GitLab all of it goes with the new MR. On GitHub a PR takes none of
+  it when created, so two more calls follow (milestone, assignees and
+  labels; then reviewers); if one fails the PR stays and a warning says
+  what was not set -- fix it from the Info panel.
+
+  "Open review after create" starts a |:Review| session on the new MR/PR.
 
   "Delete source branch after merge" and "Squash commits on merge" are
   GitLab-only: GitHub sets both per repository or at merge time, so a PR
@@ -613,7 +641,7 @@ Close issue on merge                            ~
   An open MR from the same branch into the same target is refused before
   anything is sent. On success the notification carries the link, which
   also lands in the unnamed and `+` registers. No review session is
-  started -- run |:Review| for that.
+  started unless "Open review after create" is ticked.
 
   Your own title ~
                                                          *review-create-title*

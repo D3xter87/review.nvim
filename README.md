@@ -62,13 +62,16 @@ with feature parity.
   title and description are separate options, each opening its own input
   the moment it is ticked.
 - `:ReviewCreate [target]` opens an MR/PR from the checked-out branch in a
-  dialog: **Target / Title / Description / Draft** (plus **Delete source
-  branch / Squash** on GitLab). The target defaults to the branch yours
-  came from — read from the reflog, else the nearest branch on origin —
-  and `<CR>` on it picks another. The branch must be pushed already; the
-  plugin never pushes. The new link goes to the clipboard. The starting
-  title can come from your own function (`create.title`), e.g. a commit
-  convention with the ticket key taken from the branch name.
+  dialog: **Target / Title / Description / Milestone / Assignees (you) /
+  Reviewers / Labels / Draft / Open review after create** (plus **Delete
+  source branch / Squash** on GitLab). Above them: the MR's commits and
+  diffstat, how far behind the target it is and whether it conflicts with
+  it, counted again for every target you pick. The target defaults to the
+  branch yours came from — read from the reflog, else the nearest branch
+  on origin — and `<CR>` on it picks another. The branch must be pushed
+  already; the plugin never pushes. The new link goes to the clipboard.
+  The starting title can come from your own function (`create.title`),
+  e.g. a commit convention with the ticket key taken from the branch name.
 - `:ReviewClose` takes an optional farewell comment and can **delete the
   source branch** on the remote along with the close (not offered for
   forks or default / protected branches).

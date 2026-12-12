@@ -1823,12 +1823,44 @@ end
 ---time, not on a new PR, so the dialog leaves both out.
 M.create_fields = {}
 
+---The logged-in user, in the shape of the member list (`fetch_members`:
+---the login is the id).
+---@param remote table
+---@param cb fun(user: { id: string, username: string, name: string }|nil, err: string|nil)
+function M.fetch_current_user(remote, cb)
+  get_current_user(remote, function(u, err)
+    if not u or not u.login then return cb(nil, err or "no login in /user") end
+    cb({ id = u.login, username = u.login, name = u.login })
+  end)
+end
+
+---What a new PR still needs once it exists: the POST /pulls takes none of
+---milestone, assignees, labels or reviewers. `issue` is the PATCH
+---/issues/:n body (nil when there is nothing to set), `reviewers` the
+---logins for POST /pulls/:n/requested_reviewers (nil when none). Exposed
+---for tests.
+---@param f table  see create_mr
+---@return { issue: table|nil, reviewers: string[]|nil }
+function M._create_followups(f)
+  local issue = {}
+  if f.milestone_id then issue.milestone = f.milestone_id end
+  if f.assignee_ids and #f.assignee_ids > 0 then issue.assignees = f.assignee_ids end
+  if f.labels and #f.labels > 0 then issue.labels = f.labels end
+  return {
+    issue = next(issue) and issue or nil,
+    reviewers = (f.reviewer_ids and #f.reviewer_ids > 0) and f.reviewer_ids or nil,
+  }
+end
+
 ---Opens a new PR. `f` is the same table the GitLab provider takes; the
----GitLab-only fields are ignored.
+---GitLab-only fields are ignored. Milestone, assignees, labels and
+---reviewers follow in two more calls once the PR exists; when one of them
+---fails the PR stays, and `cb` gets ok with the failure as `warning`.
 ---@param remote table
 ---@param f { source_branch: string, target_branch: string, title: string,
----  description: string|nil, draft: boolean|nil }
----@param cb fun(ok: boolean, err: string|nil, mr: table|nil)
+---  description: string|nil, draft: boolean|nil, milestone_id: integer|nil,
+---  assignee_ids: string[]|nil, reviewer_ids: string[]|nil, labels: string[]|nil }
+---@param cb fun(ok: boolean, err: string|nil, mr: table|nil, warning: string|nil)
 function M.create_mr(remote, f, cb)
   client.request({
     url = pr_no_n_url(remote),
@@ -1845,7 +1877,38 @@ function M.create_mr(remote, f, cb)
     if not res.ok then return cb(false, gh_error(res)) end
     local raw = client.decode_json(res.body)
     if not raw then return cb(false, "failed to decode the new PR") end
-    cb(true, nil, normalize_pr(raw))
+    local pr = normalize_pr(raw)
+    local n = nullable(raw.number)
+
+    local followups = M._create_followups(f)
+    local calls = {}
+    if followups.issue then
+      table.insert(calls, { what = "milestone/assignees/labels", req = {
+        url = issue_url(remote, n),
+        method = "patch",
+        body = vim.json.encode(followups.issue),
+      } })
+    end
+    if followups.reviewers then
+      table.insert(calls, { what = "reviewers", req = {
+        url = pr_url(remote, n, "/requested_reviewers"),
+        method = "post",
+        body = vim.json.encode({ reviewers = followups.reviewers }),
+      } })
+    end
+    if #calls == 0 or not n then return cb(true, nil, pr) end
+
+    local pending, failed = #calls, {}
+    for _, c in ipairs(calls) do
+      c.req.headers = remote.headers
+      client.request(c.req, function(r)
+        if not r.ok then table.insert(failed, c.what .. ": " .. (gh_error(r) or "failed")) end
+        pending = pending - 1
+        if pending == 0 then
+          cb(true, nil, pr, #failed > 0 and table.concat(failed, "; ") or nil)
+        end
+      end)
+    end
   end)
 end
 
