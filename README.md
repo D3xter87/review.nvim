@@ -39,6 +39,11 @@ with feature parity.
 - `:ReviewInfo` shows title, description, assignees, reviewers, labels,
   milestone, estimate + spent time (GitLab only), participants, draft
   toggle. Each section is editable (`e`) — text input or checkbox picker.
+- Under **Target branch** the Info panel says how far the MR is behind its
+  target and whether it still merges cleanly — `⚠ 3 commits behind main ·
+  conflicts - :ReviewRebase` — counted by the local git against a freshly
+  fetched origin/<target> (conflict detection needs git 2.38+), plus
+  `rebase required` when the forge won't merge without one.
 - The Info panel's **Approvals** section lists who approved and what is
   still required: on GitLab with approval rules, each rule with its state
   and the people who can still approve it; on GitHub, the approvers and

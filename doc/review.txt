@@ -894,6 +894,21 @@ INFO ~
     Target branch   single-select picker over the repo's remote branches
                     (source branch filtered out). Re-points the MR/PR at
                     the chosen branch.
+                    Below the branch, for an open MR, how its head stands
+                    against the target: >
+                        ✓ up to date with main
+                        ⚠ 12 commits behind main · merges cleanly
+                        ⚠ 3 commits behind main · conflicts - :ReviewRebase
+<                   counted by the local git (`rev-list`, `merge-tree
+                    --write-tree`; conflicts need git 2.38+) after fetching
+                    origin/<target>, so it is the target as it is now.
+                    `rebase required` is added when the forge refuses to
+                    merge before one (GitLab `need_rebase`, GitHub's
+                    "branch is out of date"); `(origin not refreshed)` when
+                    the fetch failed and the count is against the old ref.
+                    Counted again when the MR is refreshed (re-pointed,
+                    rebased, pushed) and when you come back to Neovim with
+                    the Info panel up and the count older than 2 min.
     Description     text input (multi-line).
     Assignees       multi-select picker (project members).
     Reviewers       multi-select picker.

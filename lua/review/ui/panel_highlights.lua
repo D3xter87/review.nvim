@@ -247,6 +247,10 @@ function M.apply_info(buf, lines, line_targets)
         if target.hl then hl(buf, row, 0, #line, target.hl) end
         hl_pattern(buf, row, line, "%(none%)", "ReviewMuted")
         hl_pattern(buf, row, line, "@[%w_%-%.]+", "ReviewAuthor")
+      elseif target.section == "target_branch" then
+        -- Only the "behind / conflicts" line carries a group.
+        if target.hl then hl(buf, row, 0, #line, target.hl) end
+        hl_pattern(buf, row, line, "%(unset%)", "ReviewMuted")
       elseif target.section == "pipeline" then
         -- The renderer knows the status; `hl_end` limits it to "icon status".
         if target.hl then hl(buf, row, 0, target.hl_end or #line, target.hl) end

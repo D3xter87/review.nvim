@@ -32,6 +32,7 @@ local providers = require("review.providers")
 local git_remote = require("review.http.git_remote")
 local diffview_int = require("review.diffview.integration")
 local git_log = require("review.git.log")
+local divergence = require("review.git.divergence")
 local readonly = require("review.diffview.readonly")
 local bottom_panel = require("review.ui.bottom_panel")
 local highlights = require("review.ui.highlights")
@@ -113,6 +114,48 @@ function M.refresh_panel(tabnr)
   if vim.api.nvim_get_current_tabpage() == tabnr and bottom_panel.is_open() then
     bottom_panel.refresh()
   end
+end
+
+-- Seconds a count of the MR against its target counts as current (FocusGained).
+local DIVERGENCE_FRESH = 120
+
+---Counts how far the session's MR head is behind origin/<target> and whether
+---it merges cleanly (review.git.divergence), fetching the target first so
+---the answer is about the target as it is now. The head is the forge's
+---head_sha, already in the session's repo (diffview fetched it), so a source
+---branch living in a fork counts as well. The previous count stays on screen
+---while a new one runs. Only for open MRs; nil otherwise.
+---@param tabnr integer
+function M.refresh_divergence(tabnr)
+  local session = state_mod.get_for_tab(tabnr)
+  if not session or not session.repo then return end
+  local mr = session.mr
+  if not mr or mr.state ~= "opened" or not mr.head_sha
+      or not mr.target_branch or mr.target_branch == "" then
+    session.divergence = nil
+    return
+  end
+  local d = session.divergence or {}
+  if d.counting then return end
+  d.counting = true
+  session.divergence = d
+  local target, head = mr.target_branch, mr.head_sha
+  divergence.count({
+    repo = session.repo,
+    source = head,
+    target = "refs/remotes/origin/" .. target,
+    fetch = { target },
+  }, function(stats)
+    if state_mod.get_for_tab(tabnr) ~= session then return end -- closed meanwhile
+    session.divergence = { stats = stats, target = target, head = head,
+      at = os.time(), counting = false }
+    local now = session.mr
+    if now and (now.target_branch ~= target or now.head_sha ~= head) then
+      -- Re-pointed or pushed while counting: that count is already stale.
+      return M.refresh_divergence(tabnr)
+    end
+    if session.panel.mode == "info" then M.refresh_panel(tabnr) end
+  end)
 end
 
 ---Searches every live session for one whose MR matches `iid` (and host).
@@ -212,6 +255,20 @@ local function setup_lifecycle_autocmds()
       end
     end,
   })
+
+  -- The target moves on while you review: coming back to Neovim with the
+  -- Info panel up counts again what the MR lags behind, once it is stale.
+  vim.api.nvim_create_autocmd("FocusGained", {
+    group = group,
+    callback = function()
+      local ctx = M.get_active_ctx()
+      local session = ctx and state_mod.get_for_tab(ctx.tabnr)
+      if not session or session.panel.mode ~= "info" or not bottom_panel.is_open() then return end
+      local d = session.divergence
+      if d and (d.at or 0) + DIVERGENCE_FRESH >= os.time() then return end
+      M.refresh_divergence(ctx.tabnr)
+    end,
+  })
 end
 
 local function clear_visual_keymaps_if_empty()
@@ -272,8 +329,10 @@ function M.refresh_mr_details()
     end
     ctx.mr = mr
     if session then session.mr = mr end
-    -- A push moves the head, and with it the pipeline to show.
+    -- A push moves the head, and with it the pipeline to show -- and what
+    -- the MR lags behind its (perhaps re-pointed) target.
     require("review.ci").fetch(ctx.tabnr)
+    M.refresh_divergence(ctx.tabnr)
     if type(ctx.provider.fetch_approvals) == "function" then
       ctx.provider.fetch_approvals(ctx.remote, mr.iid, function(approval)
         if approval then
@@ -427,6 +486,8 @@ local function start_session(provider, remote, branch, full, initial_mode, opts)
         end
       end)
     end
+    -- How far the MR is behind its target (Info, under Target branch).
+    M.refresh_divergence(tabnr)
 
     ctx_by_tab[tabnr] = {
       provider = provider,

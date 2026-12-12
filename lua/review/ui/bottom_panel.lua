@@ -372,6 +372,7 @@ local READY_LABELS = {
   draft_status             = "draft",
   not_approved             = "needs approval",
   conflict                 = "conflicts",
+  need_rebase              = "needs rebase",
   not_open                 = nil,  -- state line already conveys this
 }
 
@@ -391,6 +392,59 @@ end
 local function auto_merge_enabled(mr)
   if mr.auto_merge then return mr.auto_merge.enabled == true end
   return mr.merge_when_pipeline_succeeds == true
+end
+
+local function plural(n, word)
+  return ("%d %s%s"):format(n, word, n == 1 and "" or "s")
+end
+
+---The Target branch line on how the MR stands against its target:
+---"✓ up to date with main", "⚠ 12 commits behind main · merges cleanly",
+---"⚠ 3 commits behind main · conflicts - :ReviewRebase". A count git could
+---not give (nil) leaves its part out. Exposed for tests.
+---@param stats ReviewDivergence|nil  nil: still counting
+---@param target string
+---@param need_rebase boolean  the forge refuses to merge before a rebase
+---@return { text: string, hl: string }
+function M._divergence_line(stats, target, need_rebase)
+  if not stats then
+    return { text = ("checking against origin/%s…"):format(target), hl = "ReviewMuted" }
+  end
+  local behind, parts = stats.behind, {}
+  if behind and behind > 0 then
+    table.insert(parts, ("%s behind %s"):format(plural(behind, "commit"), target))
+  elseif behind == 0 then
+    table.insert(parts, "up to date with " .. target)
+  end
+  if stats.conflicts then
+    table.insert(parts, "conflicts - :ReviewRebase")
+  elseif stats.conflicts == false and behind and behind > 0 then
+    table.insert(parts, "merges cleanly")
+  end
+  if need_rebase then table.insert(parts, "rebase required") end
+
+  local suffix = stats.fetch_failed and "  (origin not refreshed)" or ""
+  if #parts == 0 then
+    return { text = ("(could not compare with origin/%s)"):format(target) .. suffix, hl = "ReviewMuted" }
+  end
+  local warn = stats.conflicts or need_rebase or (behind and behind > 0)
+  return {
+    text = (warn and "⚠ " or "✓ ") .. table.concat(parts, " · ") .. suffix,
+    hl = warn and "ReviewApprovalMissing" or "ReviewApprovalOk",
+  }
+end
+
+---The divergence line of the session's MR, or nil when there is none to
+---show (closed MR, no local repo).
+---@param mr table
+---@return { text: string, hl: string }|nil
+local function divergence_line(mr)
+  local d = state_mod.state.divergence
+  if not d or not mr.target_branch or mr.target_branch == "" then return nil end
+  -- A count for another target / head (re-pointed, pushed) is not shown.
+  local current = d.stats and d.target == mr.target_branch and d.head == mr.head_sha
+  return M._divergence_line(current and d.stats or nil, mr.target_branch,
+    mr.detailed_merge_status == "need_rebase")
 end
 
 local function user_display(u)
@@ -867,6 +921,11 @@ local function render_description()
   push_section(lines, p, "target_branch", "Target branch")
   push_content(lines, p, "target_branch",
     (mr.target_branch and mr.target_branch ~= "") and mr.target_branch or "(unset)")
+  local lag = divergence_line(mr)
+  if lag then
+    table.insert(lines, lag.text)
+    p.line_targets[#lines] = { kind = "section_body", section = "target_branch", hl = lag.hl }
+  end
 
   push_section(lines, p, "description", "Description")
   push_content(lines, p, "description", (mr.description ~= nil and mr.description ~= "") and mr.description or "(empty)")

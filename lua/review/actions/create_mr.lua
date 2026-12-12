@@ -20,6 +20,7 @@ local M = {}
 local controller = require("review.controller")
 local git = require("review.git.rebase")
 local base = require("review.git.base")
+local divergence = require("review.git.divergence")
 local form_dialog = require("review.ui.form_dialog")
 local multi_select = require("review.ui.multi_select")
 local notify_util = require("review.util.notify")
@@ -79,16 +80,7 @@ local function copy_url(value)
   if vim.fn.has("clipboard") == 1 then pcall(vim.fn.setreg, "+", value) end
 end
 
----" 7 files changed, 120 insertions(+), 34 deletions(-)" -> 7, 120, 34;
----empty output (no changes) -> 0, 0, 0. Exposed for tests.
----@param stdout string|nil
----@return integer files, integer insertions, integer deletions
-function M._parse_shortstat(stdout)
-  local s = stdout or ""
-  return tonumber(s:match("(%d+) files? changed")) or 0,
-    tonumber(s:match("(%d+) insertions?%(%+%)")) or 0,
-    tonumber(s:match("(%d+) deletions?%(%-%)")) or 0
-end
+M._parse_shortstat = divergence._parse_shortstat
 
 local function plural(n, word)
   return ("%d %s%s"):format(n, word, n == 1 and "" or "s")
@@ -124,32 +116,12 @@ function M._stats_lines(stats, target)
 end
 
 ---Counts what origin/<source> brings into origin/<target>, the way the
----forge will see it. Three git calls in parallel; one that fails leaves its
----fields nil.
+---forge will see it (review.git.divergence).
 local function count_stats(source, target, cb)
-  local s_ref = "refs/remotes/origin/" .. source
-  local t_ref = "refs/remotes/origin/" .. target
-  local stats, pending = {}, 3
-  local function done()
-    pending = pending - 1
-    if pending == 0 then cb(stats) end
-  end
-  git._run({ "git", "rev-list", "--left-right", "--count", t_ref .. "..." .. s_ref },
-    nil, nil, function(res)
-    local behind, ahead = (res.stdout or ""):match("^%s*(%d+)%s+(%d+)")
-    if res.ok and behind then stats.behind, stats.ahead = tonumber(behind), tonumber(ahead) end
-    done()
-  end)
-  git._run({ "git", "diff", "--shortstat", t_ref .. "..." .. s_ref }, nil, nil, function(res)
-    if res.ok then stats.files, stats.ins, stats.del = M._parse_shortstat(res.stdout) end
-    done()
-  end)
-  -- Exit 0: merges cleanly, 1: conflicts. Anything else (git before 2.38
-  -- has no --write-tree) says nothing either way.
-  git._run({ "git", "merge-tree", "--write-tree", t_ref, s_ref }, nil, nil, function(res)
-    if res.code == 1 then stats.conflicts = true end
-    done()
-  end)
+  divergence.count({
+    source = "refs/remotes/origin/" .. source,
+    target = "refs/remotes/origin/" .. target,
+  }, cb)
 end
 
 ---@param users table[]|nil

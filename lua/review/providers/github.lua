@@ -298,7 +298,9 @@ local function normalize_pr(raw)
         or (raw.state == "open" and "opened")
         or "?",
     merge_status = merge_status,
-    detailed_merge_status = nil,
+    -- "behind": branch protection wants the head up to date with the base
+    -- before it merges -- GitLab's need_rebase, in the panel's words.
+    detailed_merge_status = nullable(raw.mergeable_state) == "behind" and "need_rebase" or nil,
     has_conflicts = has_conflicts,
     sha = nullable(head.sha),
     squash = false,
