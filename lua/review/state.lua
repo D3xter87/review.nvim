@@ -18,7 +18,8 @@ local M = {}
 ---@field participants table[]
 ---@field pickers table
 ---@field provider_cache table
----@field panel { buf: integer|nil, win: integer|nil, mode: string, cursor_line: integer, line_targets: table }
+---@field panel { buf: integer|nil, win: integer|nil, mode: string, cursor_line: integer, line_targets: table, info_width: integer|nil }
+---  info_width: the width the Info rows were last broken to
 ---@field highlights { ns_id: integer|nil, signs: table }
 ---@field diffview_tabnr integer|nil
 ---@field branch string

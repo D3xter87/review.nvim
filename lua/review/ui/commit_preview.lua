@@ -40,7 +40,9 @@ end
 
 ---@param lines string[]
 ---@param origin integer  window the float belongs to (the panel)
-function M.open(lines, origin)
+---@param filetype string|nil  of the float's buffer (default "git"; the Info
+---  panel shows a field in it: "markdown" for the description, "" for the rest)
+function M.open(lines, origin, filetype)
   M.close()
   if not origin or not api.nvim_win_is_valid(origin) or #lines == 0 then return end
 
@@ -48,7 +50,7 @@ function M.open(lines, origin)
   api.nvim_set_option_value("bufhidden", "wipe", { buf = buf })
   api.nvim_buf_set_lines(buf, 0, -1, false, lines)
   api.nvim_set_option_value("modifiable", false, { buf = buf })
-  api.nvim_set_option_value("filetype", "git", { buf = buf })
+  api.nvim_set_option_value("filetype", filetype or "git", { buf = buf })
 
   -- As wide as the longest line and as tall as the text (wrapped lines
   -- counted), both capped by the editor: 2 cells of border each way, and for

@@ -37,8 +37,8 @@ local HINTS = {
     { "q",    "end review" },
   },
   info = {
-    { "j/k", "sections" },
-    { "e", "edit section" },
+    { "e/<CR>", "edit field" },
+    { "K", "full value" },
     { "h/[", "prev mode" },
     { "l/]", "next mode" },
     { "q", "end review" },
@@ -148,10 +148,9 @@ end
 local function clear_buffer_keymaps()
   local p = panel_state()
   if not p.buf or not vim.api.nvim_buf_is_valid(p.buf) then return end
-  -- j / k too: Info maps them to section jumps, the other modes must get
-  -- plain line motion back. K is the Commits float; L / o / O / B the
-  -- Pipeline panel's.
-  for _, key in ipairs({ "<CR>", "d", "e", "c", "a", "r", "R", "s", "P", "S", "X", "j", "k", "K",
+  -- K is the float of Commits and Info; L / o / O / B are the Pipeline
+  -- panel's.
+  for _, key in ipairs({ "<CR>", "d", "e", "c", "a", "r", "R", "s", "P", "S", "X", "K",
     "L", "o", "O", "B" }) do
     pcall(vim.api.nvim_buf_del_keymap, p.buf, "n", key)
   end
@@ -455,27 +454,21 @@ local function user_display(u)
   return "@" .. (u.username or "?")
 end
 
-local function user_list_short(users)
-  if not users or #users == 0 then return "(none)" end
-  local parts = {}
-  for _, u in ipairs(users) do table.insert(parts, "@" .. (u.username or "?")) end
-  return table.concat(parts, ", ")
-end
-
----Returns the line index where the section content begins, ready to be
----extended by content lines that should also belong to the section.
-local function push_section(lines, p, section_id, label)
-  table.insert(lines, "")
-  p.line_targets[#lines] = { kind = "section_gap" }
-  table.insert(lines, string.format("── %s ──", label))
-  p.line_targets[#lines] = { kind = "section_header", section = section_id }
-end
-
-local function push_content(lines, p, section_id, text)
-  for _, l in ipairs(vim.split(text or "", "\n", { plain = true })) do
-    table.insert(lines, l)
-    p.line_targets[#lines] = { kind = "section_body", section = section_id }
+---"@a," "@b," "@c" for a field's value -- `full`: "@a (Name)," -- or
+---"(none)".
+local function user_tokens(users, full)
+  local tokens = {}
+  for _, u in ipairs(users or {}) do
+    table.insert(tokens, full and user_display(u) or ("@" .. (u.username or "?")))
   end
+  if #tokens == 0 then return { "(none)" } end
+  for i = 1, #tokens - 1 do tokens[i] = tokens[i] .. "," end
+  return tokens
+end
+
+---The words of `text`, as tokens.
+local function words(text)
+  return vim.split(text or "", "%s+", { trimempty = true })
 end
 
 -- ------------------------------------------------------ Approvals section
@@ -504,21 +497,61 @@ end
 ---`label` followed by `tokens`, broken into lines of at most `width` cells;
 ---continuation lines are indented to where the first token starts. A list
 ---of forty names would otherwise disappear past the panel's right edge.
----@return string[]
+---
+---A token is a string or `{ text, group }`: one with a highlight group comes
+---back as a span. A token is never split. "\n" starts a new line; "" only
+---widens the gap to the next token by a space.
+---@param label string
+---@param tokens (string|{ [1]: string, [2]: string|nil })[]
+---@param width integer
+---@return string[] lines
+---@return { [1]: integer, [2]: integer, [3]: integer, [4]: string }[] spans
+---  { line (1-based, in `lines`), start byte, end byte (exclusive), group }
 local function wrap_tokens(label, tokens, width)
   local cells = vim.fn.strdisplaywidth
-  local pad = string.rep(" ", cells(label))
-  local out, cur, fresh = {}, label, true
+  local indent = string.rep(" ", cells(label))
+  local out, spans, cur, fresh = {}, {}, label, true
   for _, token in ipairs(tokens) do
-    if not fresh and cells(cur) + 1 + cells(token) > width then
+    local text, group = token, nil
+    if type(token) == "table" then text, group = token[1], token[2] end
+    if text == "\n" then
       table.insert(out, cur)
-      cur, fresh = pad, true
+      cur, fresh = indent, true
+    else
+      if not fresh and cells(cur) + 1 + cells(text) > width then
+        -- A gap that was widened for a token that moved on: not left behind.
+        table.insert(out, (cur:gsub("%s+$", "")))
+        cur, fresh = indent, true
+      end
+      if not fresh then cur = cur .. " " end
+      if group then table.insert(spans, { #out + 1, #cur, #cur + #text, group }) end
+      cur = cur .. text
+      fresh = false
     end
-    cur = cur .. (fresh and "" or " ") .. token
-    fresh = false
   end
   table.insert(out, cur)
-  return out
+  return out, spans
+end
+
+---As many of `names` as fit in `avail` cells -- "@a, @b" -- the rest as
+---"+N"; `extra` is a last item that is not a user ("anyone"). The first one
+---is always shown.
+local function fit_names(names, extra, avail)
+  local cells = vim.fn.strdisplaywidth
+  local items = {}
+  for _, name in ipairs(names or {}) do table.insert(items, "@" .. name) end
+  if extra then table.insert(items, extra) end
+  if #items == 0 then return "(none)" end
+  local text, shown = "", 0
+  for i, item in ipairs(items) do
+    local piece = (i > 1 and ", " or "") .. item
+    local left = #items - i
+    local reserve = left > 0 and cells(" +" .. left) or 0
+    if i > 1 and cells(text .. piece) + reserve > avail then break end
+    text, shown = text .. piece, i
+  end
+  local more = #items - shown
+  return text .. (more > 0 and (" +" .. more) or "")
 end
 
 ---`list` without the names in `drop`.
@@ -537,17 +570,15 @@ local DECISION_LABELS = {
   REVIEW_REQUIRED   = "review required",
 }
 
----Who approved and what is still required. With per-rule state (GitLab
----Premium) one block per rule: `[x]` satisfied / `[ ]` not / `[-]`
----optional, who approved under it, and -- while it is open -- who else
----may. Otherwise the plain list of approvers plus whatever the provider
----says about the requirement.
----@return { text: string, hl: string|nil }[]
+---Who approved and what is still required, in full -- the `K` float of the
+---Approvals field. With per-rule state (GitLab Premium) one block per rule:
+---`[x]` satisfied / `[ ]` not / `[-]` optional, who approved under it, and
+----- while it is open -- who else may. Otherwise the plain list of
+---approvers plus whatever the provider says about the requirement.
+---@return string[]
 local function approval_lines(ap, width)
   local out = {}
-  local function add(lines, hl)
-    for _, l in ipairs(lines) do table.insert(out, { text = l, hl = hl }) end
-  end
+  local function add(lines) vim.list_extend(out, lines) end
 
   local rules = ap.rules
   if rules and #rules > 0 then
@@ -557,14 +588,12 @@ local function approval_lines(ap, width)
       local name = rule.name .. (rule.type == "code_owner" and " (code owner)" or "")
       local given = #(rule.approved_by or {})
       if (rule.required or 0) <= 0 then
-        add({ ("[-] %s  optional"):format(name) }, "ReviewMuted")
-      elseif rule.approved then
-        add({ ("[x] %s  %d/%d"):format(name, given, rule.required) }, "ReviewApprovalOk")
+        add({ ("[-] %s  optional"):format(name) })
       else
-        add({ ("[ ] %s  %d/%d"):format(name, given, rule.required) }, "ReviewApprovalMissing")
+        add({ ("[%s] %s  %d/%d"):format(rule.approved and "x" or " ", name, given, rule.required) })
       end
       if given > 0 then
-        add(wrap_tokens("    approved: ", name_tokens(rule.approved_by), width))
+        add((wrap_tokens("    approved: ", name_tokens(rule.approved_by), width)))
       end
       -- Who can still approve only matters while the rule is open.
       if not rule.approved or (rule.required or 0) <= 0 then
@@ -572,32 +601,117 @@ local function approval_lines(ap, width)
         local extra = rule.hidden_groups and "members of hidden groups" or nil
         if #left == 0 and not extra and rule.type == "any_approver" then extra = "anyone" end
         if #left > 0 or extra then
-          add(wrap_tokens("    eligible: ", name_tokens(left, extra), width))
+          add((wrap_tokens("    eligible: ", name_tokens(left, extra), width)))
         end
       end
     end
     -- Approvals that satisfy no rule: counted in the header, required by nobody.
     local also = names_except(ap.approved_by, counted)
     if #also > 0 then
-      add(wrap_tokens("Also approved: ", name_tokens(also), width))
+      add((wrap_tokens("Also approved: ", name_tokens(also), width)))
     end
     return out
   end
 
-  add(wrap_tokens("Approved by: ", name_tokens(ap.approved_by), width))
+  add((wrap_tokens("Approved by: ", name_tokens(ap.approved_by), width)))
   if ap.changes_requested_by and #ap.changes_requested_by > 0 then
-    add(wrap_tokens("Changes requested by: ", name_tokens(ap.changes_requested_by), width),
-      "ReviewApprovalMissing")
+    add((wrap_tokens("Changes requested by: ", name_tokens(ap.changes_requested_by), width)))
   end
   -- nil = the provider doesn't say (GitHub); 0 = approvals are optional.
   if ap.required then
     add({ "Required: " .. (ap.required > 0 and tostring(ap.required) or "none") })
   end
   if ap.decision then
-    add({ "Review decision: " .. (DECISION_LABELS[ap.decision] or ap.decision:lower()) },
-      ap.decision == "APPROVED" and "ReviewApprovalOk" or "ReviewApprovalMissing")
+    add({ "Review decision: " .. (DECISION_LABELS[ap.decision] or ap.decision:lower()) })
   end
   return out
+end
+
+---The same, as the rows of the Info field: token lists (see wrap_tokens),
+---one per row. A rule takes one row whatever the number of people in it --
+---the names that do not fit in `avail` cells become "+N" (`K` has them
+---all) -- so that a handful of rules cannot push the fields below them out
+---of the panel. Without rules it is one run of text: `approved: @a, @b ·
+---required: 2`, with whatever else the provider says about the requirement.
+---@param ap table
+---@param avail integer  cells of the value column
+---@return table[]
+local function approval_rows(ap, avail)
+  local cells = vim.fn.strdisplaywidth
+  local rows = {}
+
+  local rules = ap.rules
+  if rules and #rules > 0 then
+    local counted = {}
+    for _, rule in ipairs(rules) do
+      vim.list_extend(counted, rule.approved_by or {})
+      local name = rule.name .. (rule.type == "code_owner" and " (code owner)" or "")
+      local given = #(rule.approved_by or {})
+      local optional = (rule.required or 0) <= 0
+      local head, group
+      if optional then
+        head, group = ("[-] %s  optional"):format(name), "ReviewMuted"
+      elseif rule.approved then
+        head, group = ("[x] %s  %d/%d"):format(name, given, rule.required), "ReviewApprovalOk"
+      else
+        head, group = ("[ ] %s  %d/%d"):format(name, given, rule.required), "ReviewApprovalMissing"
+      end
+      local row = { { head, group } }
+      local left = avail - cells(head)
+      local function part(label, names, extra)
+        local text = label .. fit_names(names, extra, left - 2 - cells(label))
+        table.insert(row, "")
+        table.insert(row, text)
+        left = left - 2 - cells(text)
+      end
+      -- Who can still approve only matters while the rule is open.
+      local open, extra = {}, nil
+      if not rule.approved or optional then
+        open = names_except(rule.eligible, rule.approved_by)
+        extra = rule.hidden_groups and "members of hidden groups" or nil
+        if #open == 0 and not extra and rule.type == "any_approver" then extra = "anyone" end
+      end
+      local has_open = #open > 0 or extra ~= nil
+      if given > 0 then
+        -- Leave the eligible list room for a name of its own.
+        local keep = has_open and math.floor(left / 2) or 0
+        left = left - keep
+        part("approved: ", rule.approved_by)
+        left = left + keep
+      end
+      if has_open then part("eligible: ", open, extra) end
+      table.insert(rows, row)
+    end
+    -- Approvals that satisfy no rule: counted in the header, required by nobody.
+    local also = names_except(ap.approved_by, counted)
+    if #also > 0 then
+      local label = "Also approved: "
+      table.insert(rows, { label .. fit_names(also, nil, avail - cells(label)) })
+    end
+    return rows
+  end
+
+  local row = { "approved:" }
+  vim.list_extend(row, name_tokens(ap.approved_by))
+  if ap.changes_requested_by and #ap.changes_requested_by > 0 then
+    table.insert(row, "·")
+    table.insert(row, { "changes requested:", "ReviewApprovalMissing" })
+    vim.list_extend(row, name_tokens(ap.changes_requested_by))
+  end
+  -- nil = the provider doesn't say (GitHub); 0 = approvals are optional.
+  if ap.required then
+    table.insert(row, "·")
+    table.insert(row, "required: " .. (ap.required > 0 and tostring(ap.required) or "none"))
+  end
+  if ap.decision then
+    table.insert(row, "·")
+    table.insert(row, "decision:")
+    table.insert(row, {
+      DECISION_LABELS[ap.decision] or ap.decision:lower(),
+      ap.decision == "APPROVED" and "ReviewApprovalOk" or "ReviewApprovalMissing",
+    })
+  end
+  return { row }
 end
 
 -- The tracker issue of the MR's source branch, when tracker.nvim is
@@ -695,7 +809,7 @@ local function ci_summary(p)
   return table.concat(parts, "  ·  "), #head
 end
 
----Body of the Info "Pipeline" section: { text, hl, hl_end } rows.
+---Body of the Info "Pipeline" field: { text, hl, hl_end } rows.
 ---@return { text: string, hl: string|nil, hl_end: integer|nil }[]
 local function ci_info_lines()
   local state = ci.get()
@@ -865,133 +979,315 @@ local function render_pipeline()
   map("r", function() ci.fetch(tabnr) end)
 end
 
+-- ------------------------------------------------------------- Info panel
+--
+-- One row per field, in two columns like the plugin's dialogs:
+--
+--   !42  •  by @alice  •  feat → main  •  opened  •  approved (1/2)
+--   Title          Login form: validate e-mail before submit
+--   Target branch  main ⚠ 12 commits behind main · merges cleanly
+--   Approvals      [x] Backend  1/1  approved: @alice
+--                  [ ] Security  0/1  eligible: @bob, @carol
+--   Labels         backend, bug
+--
+--   ── Description ──
+--   the description, wrapped to the panel
+--
+-- so a dozen rows show every field at once; only the description, which has
+-- no length to speak of, runs below the fold. A value too long for its row
+-- continues under itself. Every row carries its field's `section`, which is
+-- what `e` edits, and `full`, what `K` shows.
+
+-- Fields in the order they are drawn, so the label column has one width
+-- whichever of them the MR has.
+local INFO_LABELS = {
+  "Title", "Target branch", "Pipeline", "Approvals", "Issue", "Draft", "Assignees", "Reviewers",
+  "Labels", "Milestone", "Estimate", "Spent time", "Participants", "Description",
+}
+local LABEL_WIDTH = 0
+for _, label in ipairs(INFO_LABELS) do LABEL_WIDTH = math.max(LABEL_WIDTH, #label + 2) end
+
+local STATE_GROUPS = { opened = "ReviewState", merged = "ReviewReady", closed = "ReviewBlocker" }
+
+---The header -- !iid • author • branches • state • approval • ready-to-merge
+---• auto-merge -- as segments of { text, group } chunks. Approval and ready
+---segments only when populated, and never the same thing twice.
+local function header_segments(mr)
+  local segments = {
+    { { "!" .. tostring(mr.iid), "ReviewIid" } },
+    { { "by " }, { "@" .. (mr.author_name or "?"), "ReviewAuthor" } },
+    { { mr.source_branch or "?", "ReviewBranch" }, { " → " }, { mr.target_branch or "?", "ReviewBranch" } },
+    { { mr.state or "?", STATE_GROUPS[mr.state] } },
+  }
+  local ap = mr.approval
+  local approval = format_approval(ap)
+  if approval then
+    local count = #(ap.approved_by or {})
+    -- The provider's verdict wins: N approvals can reach M without
+    -- satisfying the rules. Without one the count decides.
+    local ok = approval_verdict(ap)
+    if ok == nil then ok = not (ap.required and ap.required > 0) or count >= ap.required end
+    if count == 0 then ok = false end
+    table.insert(segments, { { approval, ok and "ReviewApprovalOk" or "ReviewApprovalMissing" } })
+  end
+  local ready = format_ready(mr)
+  if ready and ready ~= approval then
+    table.insert(segments, { { ready, ready == "ready to merge" and "ReviewReady" or "ReviewBlocker" } })
+  end
+  if auto_merge_enabled(mr) then table.insert(segments, { { "auto-merge", "ReviewAutoMerge" } }) end
+  return segments
+end
+
+---`segments` joined with "•" into rows of at most `width` cells, broken
+---between segments only.
+---@return string[] rows
+---@return table[] spans  as wrap_tokens gives them
+local function header_rows(segments, width)
+  local cells = vim.fn.strdisplaywidth
+  local SEP = "  •  "
+  local rows, spans, cur = {}, {}, ""
+  for _, segment in ipairs(segments) do
+    local text = ""
+    for _, chunk in ipairs(segment) do text = text .. chunk[1] end
+    if cur ~= "" and cells(cur .. SEP .. text) > width then
+      table.insert(rows, cur)
+      cur = ""
+    end
+    if cur ~= "" then cur = cur .. SEP end
+    for _, chunk in ipairs(segment) do
+      if chunk[2] then table.insert(spans, { #rows + 1, #cur, #cur + #chunk[1], chunk[2] }) end
+      cur = cur .. chunk[1]
+    end
+  end
+  table.insert(rows, cur)
+  return rows, spans
+end
+
+---`text` (markdown) with the lines longer than `width` cells broken between
+---words. Blank lines and indentation stay; what continues a list item or a
+---quote hangs under its text. Fenced code and table rows are left as they
+---are, as is a word wider than the line (a URL). Exposed for tests.
+---@param text string
+---@param width integer
+---@return string[]
+function M._wrap_text(text, width)
+  local cells = vim.fn.strdisplaywidth
+  local out, fenced = {}, false
+  for _, line in ipairs(vim.split(text or "", "\r?\n")) do
+    local fence = line:match("^%s*```") or line:match("^%s*~~~")
+    if fence then fenced = not fenced end
+    if fence or fenced or cells(line) <= width or line:match("^%s*|") then
+      table.insert(out, line)
+    else
+      local indent = line:match("^%s*")
+      local body = line:sub(#indent + 1)
+      local marker = body:match("^[-*+] ") or body:match("^%d+[.)] ") or ""
+      local hang = indent .. (body:match("^> ") or string.rep(" ", cells(marker)))
+      local cur, fresh = indent, true
+      for word in body:gmatch("%S+") do
+        if not fresh and cells(cur) + 1 + cells(word) > width then
+          table.insert(out, cur)
+          cur, fresh = hang, true
+        end
+        cur = cur .. (fresh and "" or " ") .. word
+        fresh = false
+      end
+      table.insert(out, cur)
+    end
+  end
+  return out
+end
+
+---What `tokens` say, without the wrapping: the lines of the `K` float.
+---@return string[]
+local function plain_lines(tokens)
+  local out, cur = {}, {}
+  for _, token in ipairs(tokens) do
+    local text = type(token) == "table" and token[1] or token
+    if text == "\n" then
+      table.insert(out, table.concat(cur, " "))
+      cur = {}
+    else
+      table.insert(cur, text)
+    end
+  end
+  table.insert(out, table.concat(cur, " "))
+  return out
+end
+
+local USER_PATTERNS = { { "@[%w_%-%.]+", "ReviewAuthor" }, { "%(none%)", "ReviewMuted" } }
+local NONE_PATTERNS = { { "%(none%)", "ReviewMuted" } }
+
 local function render_description()
   local p = panel_state()
   p.line_targets = {}
   local mr = state_mod.state.mr
-  local lines = {}
   if not mr then
-    table.insert(lines, "(no MR loaded)")
-    set_lines(lines)
+    set_lines({ "(no MR loaded)" })
+    panel_hl.clear(p.buf)
+    clear_buffer_keymaps()
     return
   end
 
-  -- Header: !iid · author · branch flow · state · [approval] · [ready state].
-  -- Not part of any editable section, so cursor on these lines does nothing
-  -- on `e`. Approval / ready segments are appended only when populated and
-  -- never duplicated (e.g. "needs approval" doesn't appear twice).
-  local header_parts = {
-    "!" .. tostring(mr.iid),
-    "by @" .. (mr.author_name or "?"),
-    (mr.source_branch or "?") .. " → " .. (mr.target_branch or "?"),
-    mr.state or "?",
-  }
-  local approval = format_approval(mr.approval)
-  local ready = format_ready(mr)
-  if approval then table.insert(header_parts, approval) end
-  if ready and ready ~= approval then table.insert(header_parts, ready) end
-  if auto_merge_enabled(mr) then table.insert(header_parts, "auto-merge") end
-  table.insert(lines, table.concat(header_parts, "  •  "))
-  p.line_targets[#lines] = { kind = "header", approval_ok = approval_verdict(mr.approval) }
+  local width = panel_text_width()
+  p.info_width = width
+  local lines, marks = {}, {}
+  local function emit(text, target)
+    table.insert(lines, text)
+    p.line_targets[#lines] = target
+  end
+  local function mark(line, from, to, group)
+    table.insert(marks, { line - 1, from, to, group })
+  end
+
+  -- Header. Not a field: `e` does nothing on it.
+  local rows, header_spans = header_rows(header_segments(mr), width)
+  for _, text in ipairs(rows) do emit(text, { kind = "header" }) end
+  for _, s in ipairs(header_spans) do mark(s[1], s[2], s[3], s[4]) end
+
+  ---One field: its label, then `tokens` (see wrap_tokens) in the value
+  ---column, over as many rows as they take.
+  ---@param opts { patterns: table[]|nil, full: string[]|nil, ft: string|nil }|nil
+  ---  patterns: { lua pattern, group } pairs coloured in the value;
+  ---  full / ft: the lines and filetype of the `K` float (default: the value)
+  local function field(section, label, tokens, opts)
+    opts = opts or {}
+    if #tokens == 0 then tokens = { { "(none)", "ReviewMuted" } } end
+    local target = { kind = "field", section = section, full = opts.full or plain_lines(tokens), ft = opts.ft }
+    local out, spans = wrap_tokens(pad(label, LABEL_WIDTH), tokens, width)
+    local first = #lines + 1
+    for _, text in ipairs(out) do emit(text, target) end
+    mark(first, 0, #label, "ReviewSectionHeader")
+    for _, s in ipairs(spans) do mark(first + s[1] - 1, s[2], s[3], s[4]) end
+    for i, text in ipairs(out) do
+      for _, pat in ipairs(opts.patterns or {}) do
+        local from = LABEL_WIDTH + 1
+        while true do
+          local ms, me = text:find(pat[1], from)
+          if not ms then break end
+          mark(first + i - 1, ms - 1, me, pat[2])
+          from = me + 1
+        end
+      end
+    end
+  end
+
+  field("title", "Title", words(mr.title))
+
+  -- The branch, then -- for an open MR -- how its head stands against it.
+  local has_target = mr.target_branch and mr.target_branch ~= ""
+  local target_tokens = { has_target and { mr.target_branch, "ReviewBranch" } or { "(unset)", "ReviewMuted" } }
+  local lag = divergence_line(mr)
+  if lag then
+    table.insert(target_tokens, "")
+    for _, word in ipairs(words(lag.text)) do table.insert(target_tokens, { word, lag.hl }) end
+  end
+  field("target_branch", "Target branch", target_tokens)
+
+  -- CI/CD of the MR (review.ci): `e` opens the Pipeline panel.
+  if ci.enabled() then
+    local tokens = {}
+    for i, l in ipairs(ci_info_lines()) do
+      if i > 1 then table.insert(tokens, "\n") end
+      if l.hl_end then
+        -- "icon status" is coloured by the status, the counts are not.
+        table.insert(tokens, { l.text:sub(1, l.hl_end), l.hl })
+        vim.list_extend(tokens, words(l.text:sub(l.hl_end + 1)))
+      else
+        for _, word in ipairs(words(l.text)) do table.insert(tokens, { word, l.hl }) end
+      end
+    end
+    field("pipeline", "Pipeline", tokens)
+  end
+
+  -- Read-only; skipped when the provider returned no approval state.
+  if mr.approval then
+    local tokens = {}
+    for i, row in ipairs(approval_rows(mr.approval, width - LABEL_WIDTH)) do
+      if i > 1 then table.insert(tokens, "\n") end
+      vim.list_extend(tokens, row)
+    end
+    field("approvals", "Approvals", tokens, {
+      patterns = USER_PATTERNS,
+      full = approval_lines(mr.approval, 100),
+    })
+  end
 
   -- Issue of the source branch (tracker.nvim): `e` opens it.
   local issue_key, issue = tracker_issue(mr.source_branch)
   if issue_key then
-    push_section(lines, p, "tracker", "Issue")
-    push_content(lines, p, "tracker", issue
-      and ("%s  [%s]  %s"):format(issue_key, issue.status, issue.summary)
-      or (issue_key .. "  (loading…)"))
-  end
-
-  -- CI/CD of the MR (review.ci): `e` opens the Pipeline panel.
-  if ci.enabled() then
-    push_section(lines, p, "pipeline", "Pipeline")
-    for _, l in ipairs(ci_info_lines()) do
-      table.insert(lines, l.text)
-      p.line_targets[#lines] = { kind = "section_body", section = "pipeline", hl = l.hl, hl_end = l.hl_end }
+    local tokens = { { issue_key, "ReviewIid" }, "" }
+    if issue then
+      table.insert(tokens, { "[" .. issue.status .. "]", "ReviewState" })
+      table.insert(tokens, "")
+      vim.list_extend(tokens, words(issue.summary))
+    else
+      table.insert(tokens, { "(loading…)", "ReviewMuted" })
     end
+    field("tracker", "Issue", tokens)
   end
 
-  push_section(lines, p, "draft", "Draft")
-  push_content(lines, p, "draft", mr.is_draft and "[x] yes" or "[ ] no")
+  field("draft", "Draft", { { mr.is_draft and "[x] yes" or "[ ] no", "ReviewDraft" } })
+  field("assignees", "Assignees", user_tokens(mr.assignees), { patterns = USER_PATTERNS })
+  field("reviewers", "Reviewers", user_tokens(mr.reviewers), { patterns = USER_PATTERNS })
 
-  push_section(lines, p, "title", "Title")
-  push_content(lines, p, "title", mr.title or "")
-
-  push_section(lines, p, "target_branch", "Target branch")
-  push_content(lines, p, "target_branch",
-    (mr.target_branch and mr.target_branch ~= "") and mr.target_branch or "(unset)")
-  local lag = divergence_line(mr)
-  if lag then
-    table.insert(lines, lag.text)
-    p.line_targets[#lines] = { kind = "section_body", section = "target_branch", hl = lag.hl }
+  local labels = {}
+  for i, label in ipairs(mr.labels or {}) do
+    labels[i] = label .. (i < #mr.labels and "," or "")
   end
-
-  push_section(lines, p, "description", "Description")
-  push_content(lines, p, "description", (mr.description ~= nil and mr.description ~= "") and mr.description or "(empty)")
-
-  push_section(lines, p, "assignees", "Assignees")
-  push_content(lines, p, "assignees", user_list_short(mr.assignees))
-
-  push_section(lines, p, "reviewers", "Reviewers")
-  push_content(lines, p, "reviewers", user_list_short(mr.reviewers))
-
-  -- Read-only; skipped when the provider returned no approval state.
-  if mr.approval then
-    push_section(lines, p, "approvals", "Approvals")
-    for _, l in ipairs(approval_lines(mr.approval, panel_text_width())) do
-      table.insert(lines, l.text)
-      p.line_targets[#lines] = { kind = "section_body", section = "approvals", hl = l.hl }
-    end
-  end
-
-  push_section(lines, p, "labels", "Labels")
-  push_content(lines, p, "labels",
-    (mr.labels and #mr.labels > 0) and table.concat(mr.labels, ", ") or "(none)")
-
-  push_section(lines, p, "milestone", "Milestone")
-  push_content(lines, p, "milestone",
-    (mr.milestone and mr.milestone.title) or "(none)")
+  field("labels", "Labels", labels)
+  field("milestone", "Milestone", words(mr.milestone and mr.milestone.title))
 
   -- Time tracking is provider-dependent. GitLab returns a struct (possibly
   -- with zero values) → visible. GitHub has no time tracking API and returns
-  -- nil → both sections skipped entirely.
+  -- nil → both fields skipped entirely.
   --
-  -- Estimate and spent time are separate sections so that `e` can dispatch to
+  -- Estimate and spent time are separate fields so that `e` can dispatch to
   -- two different editors: a plain duration prompt for the estimate, an
   -- add/set/reset menu for spent time.
   if mr.time_stats then
     local ts = mr.time_stats
-
-    push_section(lines, p, "time_estimate", "Estimate")
-    push_content(lines, p, "time_estimate",
+    field("time_estimate", "Estimate", {
       ts.human_time_estimate
-      or (ts.time_estimate and ts.time_estimate > 0 and format_seconds(ts.time_estimate))
-      or "(none)")
-
-    push_section(lines, p, "time_spent", "Spent time")
-    push_content(lines, p, "time_spent",
+        or (ts.time_estimate and ts.time_estimate > 0 and format_seconds(ts.time_estimate))
+        or "(none)",
+    }, { patterns = NONE_PATTERNS })
+    field("time_spent", "Spent time", {
       ts.human_total_time_spent
-      or (ts.total_time_spent and ts.total_time_spent > 0 and format_seconds(ts.total_time_spent))
-      or "(none)")
+        or (ts.total_time_spent and ts.total_time_spent > 0 and format_seconds(ts.total_time_spent))
+        or "(none)",
+    }, { patterns = NONE_PATTERNS })
   end
 
-  push_section(lines, p, "participants", "Participants")
   local participants = state_mod.state.participants or {}
-  if #participants == 0 then
-    push_content(lines, p, "participants", "(none)")
+  local everyone = {}
+  for _, u in ipairs(participants) do table.insert(everyone, user_display(u)) end
+  field("participants", "Participants", user_tokens(participants, true), {
+    patterns = USER_PATTERNS,
+    full = #everyone > 0 and everyone or nil,
+  })
+
+  -- Last, on the whole width: it is the one field with no length to speak of.
+  local description = type(mr.description) == "string" and mr.description or ""
+  if description == "" then
+    field("description", "Description", { { "(empty)", "ReviewMuted" } })
   else
-    for _, u in ipairs(participants) do
-      table.insert(lines, "  " .. user_display(u))
-      p.line_targets[#lines] = { kind = "section_body", section = "participants" }
-    end
+    local target = {
+      kind = "field", section = "description",
+      full = vim.split(description, "\r?\n"), ft = "markdown",
+    }
+    emit("", { kind = "gap", section = "description", full = target.full, ft = target.ft })
+    emit("── Description ──", { kind = "section_header", section = "description", full = target.full, ft = target.ft })
+    mark(#lines, 0, #lines[#lines], "ReviewSectionHeader")
+    for _, text in ipairs(M._wrap_text(description, width)) do emit(text, target) end
   end
 
   set_lines(lines)
   panel_hl.clear(p.buf)
-  panel_hl.apply_info(p.buf, lines, p.line_targets)
+  panel_hl.apply_marks(p.buf, marks)
   clear_buffer_keymaps()
-  map("e", function()
+
+  local function edit()
     local t = current_target()
     if not t or not t.section then return end
     if t.section == "tracker" then
@@ -1005,43 +1301,81 @@ local function render_description()
       return
     end
     if M.hooks.on_section_edit then M.hooks.on_section_edit(t.section) end
+  end
+  map("e", edit)
+  map("<CR>", edit)
+  -- K: the field in full -- every name of a rule, the whole description --
+  -- in a float as tall as the editor allows; K again steps into it.
+  map("K", function()
+    if commit_preview.enter() then return end
+    local t = current_target()
+    if t and t.full then commit_preview.open(t.full, p.win, t.ft or "") end
   end)
-  -- j / k move between sections (onto their `── Label ──` header, where `e`
-  -- edits that section) instead of line by line. <Down> / <Up> and
-  -- <C-d> / <C-u> still scroll through a long description.
-  map("j", function() M.jump_section(1) end)
-  map("k", function() M.jump_section(-1) end)
 end
 
----Move the Info cursor to the next (dir = 1) / previous (dir = -1) section
----header. Inside a tall section `k` first returns to its own header.
----@param dir integer
-function M.jump_section(dir)
+---Where the Info cursor is, in terms that survive a re-render: its field
+---and the row within it, plus the window's top line. nil when the panel
+---shows nothing yet.
+---@return { row: integer, col: integer, topline: integer, section: string|nil, kind: string, offset: integer }|nil
+local function info_anchor()
+  local p = panel_state()
+  if not p.win or not vim.api.nvim_win_is_valid(p.win) then return nil end
+  local cursor = vim.api.nvim_win_get_cursor(p.win)
+  local row, col = cursor[1], cursor[2]
+  local targets = p.line_targets or {}
+  local t = targets[row]
+  if not t then return nil end
+  local first = row
+  while first > 1 and targets[first - 1] and targets[first - 1].kind == t.kind
+    and targets[first - 1].section == t.section do
+    first = first - 1
+  end
+  local info = vim.fn.getwininfo(p.win)[1]
+  return {
+    row = row, col = col, topline = info and info.topline or 1,
+    section = t.section, kind = t.kind, offset = row - first,
+  }
+end
+
+---Put the Info cursor back after a render. With `anchor` (a re-render: the
+---pipeline was polled, the issue arrived, a field was edited) on the field
+---it was on, the window scrolled as it was -- the rows above may have
+---changed in number, and a cursor left on its row number would be on some
+---other field. Without one (the mode was just switched to) on the first
+---field, the panel scrolled to its top.
+---
+---Re-renders arrive from callbacks while the cursor is in some other window,
+---hence the explicit window everywhere.
+local function info_place_cursor(anchor)
   local p = panel_state()
   if not p.win or not vim.api.nvim_win_is_valid(p.win) then return end
-  local headers = {}
-  for lnum = 1, vim.api.nvim_buf_line_count(p.buf) do
-    local t = p.line_targets[lnum]
-    if t and t.kind == "section_header" then table.insert(headers, lnum) end
-  end
-  if #headers == 0 then return end
-  local row = vim.api.nvim_win_get_cursor(p.win)[1]
-  local target
-  if dir > 0 then
-    for _, h in ipairs(headers) do
-      if h > row then target = h break end
+  local targets = p.line_targets or {}
+  local count = vim.api.nvim_buf_line_count(p.buf)
+  local row, col, topline = 1, 0, 1
+  if anchor then
+    row, col, topline = anchor.row, anchor.col, anchor.topline
+    for lnum = 1, count do
+      local t = targets[lnum]
+      if t and t.kind == anchor.kind and t.section == anchor.section then
+        row = lnum
+        -- The same row of the field, as far as it still has that many.
+        for step = 1, anchor.offset do
+          local nt = targets[lnum + step]
+          if not (nt and nt.kind == t.kind and nt.section == t.section) then break end
+          row = lnum + step
+        end
+        break
+      end
     end
-    target = target or headers[#headers]
   else
-    for i = #headers, 1, -1 do
-      if headers[i] < row then target = headers[i] break end
+    for lnum = 1, count do
+      if targets[lnum] and targets[lnum].kind == "field" then row = lnum break end
     end
-    target = target or headers[1]
   end
-  vim.api.nvim_win_set_cursor(p.win, { target, 0 })
-  -- Centre it: otherwise a section near the bottom shows only its header,
-  -- its content hidden below the window edge.
-  vim.api.nvim_win_call(p.win, function() vim.cmd("normal! zz") end)
+  row = math.max(1, math.min(row, count))
+  pcall(vim.api.nvim_win_call, p.win, function()
+    vim.fn.winrestview({ lnum = row, col = col, topline = math.max(1, math.min(topline, count)) })
+  end)
 end
 
 local function render_comments()
@@ -1296,12 +1630,15 @@ function M.set_mode(mode)
   if not RENDERERS[mode] then return end
   if mode == "pipeline" and not ci.enabled() then return end
   local p = panel_state()
-  -- A commit float belongs to the rows it was opened from: a re-render or a
-  -- mode switch leaves it pointing at nothing.
-  commit_preview.close()
   local switched = p.mode ~= mode
+  -- A commit float belongs to the rows it was opened from: a re-render or a
+  -- mode switch leaves it pointing at nothing. Info keeps its float through
+  -- a re-render: its cursor stays on the field (below), and a pipeline that
+  -- is polled would otherwise shut the description being read.
+  if switched or mode ~= "info" then commit_preview.close() end
   p.mode = mode
   if not p.buf or not vim.api.nvim_buf_is_valid(p.buf) then return end
+  local anchor = (mode == "info" and not switched) and info_anchor() or nil
   RENDERERS[mode]()
   if p.win and vim.api.nvim_win_is_valid(p.win) then
     pcall(vim.api.nvim_set_option_value, "winbar", build_winbar(mode), { win = p.win })
@@ -1311,6 +1648,9 @@ function M.set_mode(mode)
   else
     clear_folds()
   end
+  -- After the folds of Notes are gone: a row inside one is not a place for
+  -- the cursor.
+  if mode == "info" then info_place_cursor(anchor) end
   -- Coming back to the pipeline after a while: show where it is now. Only on
   -- a switch -- a re-render must never start a fetch (the fetch re-renders).
   if switched and (mode == "info" or mode == "pipeline") then
@@ -1425,8 +1765,25 @@ function M.open(initial_mode)
   -- A mode that is switched off (Pipeline without `ci.enabled`) would leave
   -- the new panel blank.
   if initial_mode == "pipeline" and not ci.enabled() then initial_mode = "info" end
+  -- Rows of a panel that was closed say nothing about this empty buffer.
+  p.line_targets = {}
   M.set_mode(initial_mode)
 end
+
+-- The Info rows are broken to the panel's width when they are drawn: a
+-- panel that changed width is drawn again (TabEnter: the terminal may have
+-- been resized while the session's tab was not the current one).
+pcall(vim.api.nvim_create_autocmd, { "WinResized", "VimResized", "TabEnter" }, {
+  group = vim.api.nvim_create_augroup("ReviewPanelResize", { clear = true }),
+  callback = function()
+    vim.schedule(function()
+      if not info_visible() then return end
+      local p = panel_state()
+      if not p.win or not vim.api.nvim_win_is_valid(p.win) then return end
+      if p.info_width ~= panel_text_width() then M.refresh() end
+    end)
+  end,
+})
 
 function M.close()
   local p = panel_state()

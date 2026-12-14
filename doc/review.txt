@@ -777,7 +777,7 @@ Close issue on merge                            ~
   aborts before the add, never leaving an add stacked on the old total.
 
   The same field is reachable from the bottom panel with `e` on the
-  |review-panel| "Spent time" section.
+  |review-panel| "Spent time" field.
 
   With `spent_time_refs_line.enabled` set, every successful change also
   rewrites a trailer at the bottom of the MR description -- see
@@ -795,7 +795,7 @@ Spent-time refs trailer                         ~
     })
 <
   After every successful |:ReviewTime| (and every `e` on the panel's "Spent
-  time" section) the MR description is rewritten so its LAST line reads: >
+  time" field) the MR description is rewritten so its LAST line reads: >
     refs PROJ-123-FEAT #time 1h 30m
 <
   * The name is the MR's SOURCE BRANCH, uppercased verbatim -- no prefix or
@@ -849,13 +849,14 @@ The bottom panel is a `botright split` (default 12 lines tall). It has
 four modes -- Info, Pipeline (with `ci.enabled`, the default), Commits and
 Notes; switching modes preserves the panel buffer/window.
 
-The header line shows: !iid . author . source -> target . state . approval
-. ready-to-merge . auto-merge. Approval and ready-to-merge segments only
+The header -- the first row of the Info mode; on a panel too narrow for it,
+it continues on a second one -- shows: !iid . author . source -> target .
+state . approval . ready-to-merge . auto-merge. Approval and ready-to-merge segments only
 appear when the provider has populated them. The approval segment is a
 count -- `approved (2/2)`, `approved (3)` or `not approved` -- that
 includes approvals satisfying no rule; its colour follows the provider's
 own verdict (rules satisfied?) when there is one. Who approved, and who
-still has to, is the Approvals section of the Info mode. Ready-to-merge is
+still has to, is the Approvals field of the Info mode. Ready-to-merge is
 mapped from `detailed_merge_status` (GitLab) or `merge_status` (GitHub) into a
 one-token blocker label. The `auto-merge` marker appears only while an
 auto-merge is armed on the MR -- it is the sole auto-merge indicator in
@@ -863,38 +864,54 @@ the panel; arm or cancel it from |:ReviewMerge|.
 
 INFO ~
 
-  Multi-section view of the MR's metadata. `j` / `k` jump to the next /
-  previous section (onto its `── Label ──` header, centred with `zz`;
-  inside a tall section `k` first returns to its own header) -- `<Down>` /
-  `<Up>` and `<C-d>` / `<C-u>` still move line by line, e.g. through a long
-  description. Each editable section has a marker -- press `e` while the
-  cursor is inside it:
+  The MR's metadata, one row per field in two columns -- the label, then
+  the value -- like the plugin's dialogs, so the panel shows every field at
+  once: >
 
-    Issue           (with tracker.nvim installed, when the source branch
-                    names an issue, e.g. `proj-123`) key, status and
-                    summary of that issue; `e` opens it in tracker.nvim.
-                    Kept current: a change made through tracker.nvim
-                    shows at once; one made in Jira's web UI when you
-                    come back to Neovim or to the panel (fetched again
-                    when older than 30 s).
+    !42  •  by @alice  •  feat/proj-123 → main  •  opened  •  approved (1/2)
+    Title          Login form: validate e-mail before submit
+    Target branch  main  ⚠ 12 commits behind main · merges cleanly
+    Pipeline       ✗ failed · 12/15 ok · 1 running · failed: lint
+    Approvals      [x] Backend  1/1  approved: @alice
+                   [ ] Security  0/1  eligible: @bob, @carol
+    Issue          PROJ-123  [In Progress]  Login form
+    Draft          [ ] no
+    Assignees      @alice
+    Reviewers      @bob, @carol
+    Labels         backend, bug
+    Milestone      v1.2
+    Estimate       3h
+    Spent time     1h 30m
+    Participants   @alice (Alice A.), @bob, @carol
 
-    Pipeline        read-only: the MR/PR's pipeline in one line, e.g.
-                    `✗ failed · 12/15 ok · 1 running · failed: lint`;
-                    `e` opens the Pipeline mode. Hidden with
-                    `ci.enabled = false`. See |review-ci|.
+    ── Description ──
+    The description, on the whole width of the panel.
+<
+  A value too long for its row continues under itself; the description,
+  the one field with no length to speak of, comes last, so it is the only
+  thing below the fold. Everything is broken to the panel's width (and
+  again when that changes) -- in the description between words, leaving
+  fenced code, table rows and a word wider than the line (a URL) alone.
 
-    Draft           toggle (no input -- flips draft state).
-                    GitLab encodes draft as a `Draft:` prefix in the title;
-                    we strip the prefix in display and re-add it on title
-                    edits when needed.
-                    GitHub uses GraphQL mutations
-                    `markPullRequestReadyForReview` /
-                    `convertPullRequestToDraft`.
+  The cursor moves line by line, as anywhere. It starts on Title whenever
+  you switch to Info, and stays on its field when the panel is redrawn
+  under it (the pipeline was polled, the issue arrived, a field was
+  edited), however many rows appeared above.
+
+  e / <CR>     edit the field under the cursor (any of its rows)
+  K            the field in full, in a float above the row as tall as the
+               editor allows: every name of an approval rule, the whole
+               description (as markdown). `K` again moves the cursor into
+               it; `q` / <Esc> there closes it, as does moving the cursor
+               in the panel.
+
+  The fields, in the order they are drawn:
+
     Title           text input (single line).
     Target branch   single-select picker over the repo's remote branches
                     (source branch filtered out). Re-points the MR/PR at
                     the chosen branch.
-                    Below the branch, for an open MR, how its head stands
+                    After the branch, for an open MR, how its head stands
                     against the target: >
                         ✓ up to date with main
                         ⚠ 12 commits behind main · merges cleanly
@@ -909,34 +926,55 @@ INFO ~
                     Counted again when the MR is refreshed (re-pointed,
                     rebased, pushed) and when you come back to Neovim with
                     the Info panel up and the count older than 2 min.
-    Description     text input (multi-line).
-    Assignees       multi-select picker (project members).
-    Reviewers       multi-select picker.
+
+    Pipeline        read-only: the MR/PR's pipeline in one line, e.g.
+                    `✗ failed · 12/15 ok · 1 running · failed: lint`;
+                    `e` opens the Pipeline mode. Hidden with
+                    `ci.enabled = false`. See |review-ci|.
+
     Approvals       read-only: who approved and what is still required.
                     Hidden when the provider returned no approval state.
                     GitLab with approval rules (Premium / Ultimate) shows
-                    one block per rule: >
-                        [x] Backend  1/1
-                            approved: @alice
-                        [ ] Security  0/1
-                            eligible: @bob, @carol
-                        [-] All Members  optional
-                            eligible: anyone
+                    one row per rule: >
+                        [x] Backend  1/1  approved: @alice
+                        [ ] Security  0/1  eligible: @bob, @carol +7
+                        [-] All Members  optional  eligible: anyone
                         Also approved: @dave
 <                   `[x]` satisfied, `[ ]` not yet, `[-]` optional (zero
                     approvals required). `eligible` lists who can still
                     approve a rule that is open; `members of hidden
                     groups` means the list is incomplete for your token.
                     `Also approved` are approvals that count towards no
-                    rule. Without rules (GitLab Free) it is `Approved by`
-                    plus `Required: N` (`none` when approvals are
-                    optional).
-                    GitHub shows `Approved by`, `Changes requested by` and
+                    rule. A rule keeps to its one row: the names that do
+                    not fit are counted as `+N`, and `K` lists them all.
+                    Without rules (GitLab Free) it is the approvers plus
+                    `required: N` (`none` when approvals are optional): >
+                        approved: @alice, @bob · required: 2
+<                   GitHub shows the approvers, who requested changes and
                     the PR's review decision (approved / changes requested
                     / review required; absent when the base branch
                     requires no reviews) -- GitHub does not say who is
-                    required.
-                    Long lists of names are broken to the panel width.
+                    required: >
+                        approved: @alice · changes requested: @bob ·
+                        decision: changes requested
+<
+    Issue           (with tracker.nvim installed, when the source branch
+                    names an issue, e.g. `proj-123`) key, status and
+                    summary of that issue; `e` opens it in tracker.nvim.
+                    Kept current: a change made through tracker.nvim
+                    shows at once; one made in Jira's web UI when you
+                    come back to Neovim or to the panel (fetched again
+                    when older than 30 s).
+
+    Draft           toggle (no input -- flips draft state).
+                    GitLab encodes draft as a `Draft:` prefix in the title;
+                    we strip the prefix in display and re-add it on title
+                    edits when needed.
+                    GitHub uses GraphQL mutations
+                    `markPullRequestReadyForReview` /
+                    `convertPullRequestToDraft`.
+    Assignees       multi-select picker (project members).
+    Reviewers       multi-select picker.
     Labels          multi-select picker.
     Milestone       single-select picker.
     Estimate        text input -- set the time estimate (e.g. `3h30m`);
@@ -947,6 +985,7 @@ INFO ~
                     *Estimate and Spent time are hidden when the provider*
                     *has no time tracking (GitHub).*
     Participants    read-only.
+    Description     text input (multi-line).
 
   This is the default mode for new sessions.
 
@@ -999,7 +1038,7 @@ PIPELINE ~                                    *review-panel-pipeline* *review-ci
   B        the CI plugin's own pipeline view (only when it has one)
   r        refresh
 
-  The same data feeds the Info panel's Pipeline section. It is fetched
+  The same data feeds the Info panel's Pipeline field. It is fetched
   when the session opens and when the MR is refreshed (a push moves the
   head), and again every `ci.poll_interval_ms` while the pipeline is
   running and the Info or Pipeline panel is on screen, or when one of them
@@ -1084,7 +1123,7 @@ These keys work in every mode while the panel has focus:
                  Pipeline is left out with `ci.enabled = false`.
   q              end the review session
 
-The mode-specific keys (`e` / `j` / `k` in Info, `<CR>` / `K` in Commits,
+The mode-specific keys (`e` / `<CR>` / `K` in Info, `<CR>` / `K` in Commits,
 `<CR>` / `a` / `d` / etc. in Notes, see |review-notes-keys|) are wired only
 for their own mode and cleared on
 mode change. `]` / `[`, `l` / `h` and `q` persist across mode switches so muscle
@@ -1279,14 +1318,14 @@ dedicated highlight groups, each linked to a sensible default with
   ReviewBranch          `Type`             source / target branch names
   ReviewSha             `Number`           commit SHAs (commits panel)
   ReviewState           `Constant`         opened / merged / closed
-  ReviewSectionHeader   `Title`            "-- Title --" section dividers
+  ReviewSectionHeader   `Title`            Info field labels, "-- Description --"
   ReviewApprovalOk      `DiagnosticOk`     "approved (N/M)" when satisfied,
                                            satisfied approval rules
   ReviewApprovalMissing `DiagnosticWarn`   "not approved", under-quorum,
                                            open approval rules
   ReviewReady           `DiagnosticOk`     "ready to merge"
   ReviewBlocker         `DiagnosticWarn`   "needs pipeline", "conflicts", ...
-  ReviewDraft           `Special`          draft section "[x] yes" / "[ ] no"
+  ReviewDraft           `Special`          draft field "[x] yes" / "[ ] no"
   ReviewAutoMerge       `DiagnosticInfo`   header "auto-merge" marker
   ReviewIconComment     `DiagnosticInfo`   speech-bubble note icon
   ReviewIconUnresolved  `DiagnosticError`  cross-mark thread icon
@@ -1297,7 +1336,7 @@ dedicated highlight groups, each linked to a sensible default with
   ReviewLine            `Number`           line numbers in note headers
   ReviewMuted           `Comment`          "(global)", "(none)", "(empty)"
 
-Pipeline (|review-ci|), Info section and Pipeline panel:
+Pipeline (|review-ci|), Info field and Pipeline panel:
 
   ReviewCiSuccess       `DiagnosticOk`     success
   ReviewCiFailed        `DiagnosticError`  failed, fetch errors
@@ -1467,7 +1506,7 @@ Defaults: >lua
       on_merged = nil,  -- fun(info)
     },
 
-    -- CI/CD of the MR/PR: Info "Pipeline" section + Pipeline panel mode.
+    -- CI/CD of the MR/PR: Info "Pipeline" field + Pipeline panel mode.
     -- adapter = nil reads the status from the forge API; a CI/CD plugin
     -- or your own functions provide jobs / actions / logs. See |review-ci|.
     ci = {

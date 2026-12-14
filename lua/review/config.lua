@@ -118,7 +118,7 @@ local defaults = {
     on_merged = nil,
   },
 
-  -- CI/CD of the MR/PR: a "Pipeline" section in the Info panel and a
+  -- CI/CD of the MR/PR: a "Pipeline" field in the Info panel and a
   -- Pipeline panel mode with the jobs. See |review-ci|.
   --
   -- `adapter` is how a CI/CD plugin (or your own function) takes part; the

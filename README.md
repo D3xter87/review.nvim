@@ -36,25 +36,29 @@ with feature parity.
   current file first, then on into the next file that still has some,
   wrapping at the end. Works in the diff and while browsing the branch
   locally.
-- `:ReviewInfo` shows title, description, assignees, reviewers, labels,
-  milestone, estimate + spent time (GitLab only), participants, draft
-  toggle. Each section is editable (`e`) — text input or checkbox picker.
+- `:ReviewInfo` shows title, target branch, pipeline, approvals, draft
+  toggle, assignees, reviewers, labels, milestone, estimate + spent time
+  (GitLab only), participants and the description — **one row per field**,
+  label and value in two columns, so the panel shows them all at once and
+  only the description runs below the fold. Each field is editable (`e` /
+  `<CR>`) — text input or checkbox picker; `K` shows a field in full (every
+  name of an approval rule, the whole description) in a float.
 - Under **Target branch** the Info panel says how far the MR is behind its
   target and whether it still merges cleanly — `⚠ 3 commits behind main ·
   conflicts - :ReviewRebase` — counted by the local git against a freshly
   fetched origin/<target> (conflict detection needs git 2.38+), plus
   `rebase required` when the forge won't merge without one.
-- The Info panel's **Approvals** section lists who approved and what is
-  still required: on GitLab with approval rules, each rule with its state
-  and the people who can still approve it; on GitHub, the approvers and
-  the PR's review decision.
+- The Info panel's **Approvals** field lists who approved and what is
+  still required: on GitLab with approval rules, a row per rule with its
+  state and the people who can still approve it; on GitHub, the approvers
+  and the PR's review decision.
 - The Info panel header carries an `auto-merge` marker while the MR is
   **armed for auto-merge** (merge once the pipeline / required checks pass).
   Arm or cancel it from `:ReviewMerge`. Works for auto-merges scheduled by
   anyone, not just from this plugin.
 - Spent time is one input field prefilled with the current total, where the
   **sign picks the operation**: `1h30m` sets it, `+30m` adds, `-30m`
-  subtracts, `0` clears. Reachable with `e` on the **Spent time** section
+  subtracts, `0` clears. Reachable with `e` on the **Spent time** field
   or directly via `:ReviewTime [branch|!iid] [duration]` —
   `:ReviewTime +1h` logs an hour without opening the panel.
 - Opt-in `spent_time_refs_line` keeps a smart-commit trailer at the bottom
@@ -95,7 +99,7 @@ with feature parity.
   `close_issue.on_merged` hooks let an issue
   tracker plugin or your own function supply the issues and react once the
   merge lands.
-- **CI/CD of the MR/PR**: the Info panel's **Pipeline** section sums up its
+- **CI/CD of the MR/PR**: the Info panel's **Pipeline** field sums up its
   pipeline (`✗ failed · 12/15 ok · failed: lint`), and the **Pipeline**
   panel mode lists the jobs by stage — `<CR>` retries / plays / cancels a
   job, `L` shows its log, `o` / `O` open the job / pipeline page, `B` your
@@ -117,7 +121,7 @@ git checkout feature/login
 :Review                    " start a review session for the current branch
 
 " bottom panel
-:ReviewInfo                " switch panel to MR info — press 'e' on a section
+:ReviewInfo                " switch panel to MR info — press 'e' on a field
 :ReviewCommits             " switch to commits — <CR> opens commit diff, K its message
 :ReviewNotes               " switch to discussion threads
 
@@ -279,7 +283,7 @@ require("review").setup({
     on_merged = nil,  -- fun(info)  runs once the MR/PR has merged
   },
 
-  -- CI/CD: Info "Pipeline" section + Pipeline panel mode. adapter = nil
+  -- CI/CD: Info "Pipeline" field + Pipeline panel mode. adapter = nil
   -- reads the status from the forge API; a CI/CD plugin plugs in its jobs,
   -- actions and logs here — see :help review-ci.
   ci = {
@@ -325,7 +329,7 @@ shortcuts for "open this MR with that panel up front":
 | `:ReviewCreate`  | Open an MR/PR from the checked-out branch; target defaults to the branch it came from, `:ReviewCreate <target>` overrides. Never pushes. |
 | `:ReviewClose`   | Close MR with an optional farewell comment; optionally delete its source branch on the remote. |
 | `:ReviewTime`    | Spent time. Sign picks the op: `1h` sets, `+1h` adds, `-1h` subtracts, `0` clears. No arg → prompt prefilled with the current total. GitLab only. |
-| `:ReviewInfo`    | Bottom panel — MR metadata, editable sections.           |
+| `:ReviewInfo`    | Bottom panel — MR metadata, one editable field per row.  |
 | `:ReviewCommits` | Bottom panel — commits with diff stats, author and date; `<CR>` opens commit diff, `K` shows the full message. |
 | `:ReviewNotes`   | Bottom panel — every thread / note / suggestion.         |
 

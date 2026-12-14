@@ -35,7 +35,7 @@ local GROUPS = {
   ReviewLine            = "Number",
   ReviewSystemNote      = "Comment",
   ReviewMuted           = "Comment",
-  -- Pipeline status (Info "Pipeline" section, Pipeline panel; |review-ci|).
+  -- Pipeline status (Info "Pipeline" field, Pipeline panel; |review-ci|).
   ReviewCiSuccess       = "DiagnosticOk",
   ReviewCiFailed        = "DiagnosticError",
   ReviewCiRunning       = "DiagnosticWarn",
@@ -60,20 +60,6 @@ local GROUPS = {
   ReviewCommitRef       = "DiffviewReference",
   ReviewCommitSubject   = "DiffviewFilePanelFileName",
   ReviewCommitMeta      = "DiffviewFilePanelPath",
-}
-
--- "ready"-state lexicon: which strings map to OK vs blocker styling. The
--- bottom-panel header builds these via util/notify-style format helpers, so
--- we just match exact substrings.
-local READY_OK     = { ["ready to merge"] = true }
-local READY_BLOCK  = {
-  ["needs pipeline"]      = true,
-  ["unresolved threads"]  = true,
-  ["draft"]               = true,
-  ["needs approval"]      = true,
-  ["conflicts"]           = true,
-  ["not mergeable"]       = true,
-  ["checking..."]         = true,
 }
 
 local groups_set_up = false
@@ -148,128 +134,6 @@ local function hl_pattern(buf, row, line, pattern, hl_group)
   end
 end
 
--- ----------------------------------------------------------- Info / header
-
----Highlights the !iid header line shared by all modes.
----Format: `!IID  by @AUTHOR  •  SRC -> DST  •  STATE  •  approval...  •  ready...`
----@param approval_ok boolean|nil  the provider's verdict on the approvals
----  (rules satisfied?); nil = unknown, the N/M count decides.
-local function highlight_iid_header(buf, row, line, approval_ok)
-  -- !iid
-  hl_pattern(buf, row, line, "!%d+", "ReviewIid")
-  -- @author
-  hl_pattern(buf, row, line, "@[%w_%-%.]+", "ReviewAuthor")
-  -- branches: pattern is "  <src> -> <dst>  •" or unicode arrow → -- match the pair
-  -- around either ASCII -> or unicode →
-  local ms, me, src, dst = line:find("  ([%w%./_-]+) %-> ([%w%./_-]+)  ")
-  if not ms then
-    ms, me, src, dst = line:find("  ([%w%./_-]+) → ([%w%./_-]+)  ")
-  end
-  if ms and src and dst then
-    -- src position: after the leading "  "
-    local src_start = ms + 2 - 1
-    hl(buf, row, src_start, src_start + #src, "ReviewBranch")
-    -- dst comes after src + " -> " (4 chars) or " → " (5 bytes for utf-8 arrow)
-    local dst_start = me - 2 - #dst
-    hl(buf, row, dst_start, dst_start + #dst, "ReviewBranch")
-  end
-  -- State token: pick a different highlight per value so the header makes
-  -- the MR lifecycle stage immediately obvious.
-  --   opened → ReviewState  (neutral Constant)
-  --   merged → ReviewReady  (DiagnosticOk; the desirable terminal state)
-  --   closed → ReviewBlocker (DiagnosticWarn; closed-without-merge)
-  local STATE_GROUP = {
-    opened = "ReviewState",
-    merged = "ReviewReady",
-    closed = "ReviewBlocker",
-  }
-  for st, group in pairs(STATE_GROUP) do
-    local sm = line:find("•%s+" .. st)
-    if sm then
-      local fs, fe = line:find(st, sm)
-      if fs then hl(buf, row, fs - 1, fe, group) end
-    end
-  end
-
-  -- Approval segment
-  local lower = line:lower()
-  if lower:find("not approved") then
-    local s = lower:find("not approved")
-    hl(buf, row, s - 1, s - 1 + #"not approved", "ReviewApprovalMissing")
-  end
-  for ms2, me2 in line:gmatch("()approved %([^)]+%)()") do
-    -- The provider's verdict wins: N approvals can reach M without
-    -- satisfying the rules. Without one, decide by N/M parsing.
-    local seg = line:sub(ms2, me2 - 1)
-    local n, m = seg:match("approved %((%d+)/(%d+)%)")
-    local ok = (n and m and tonumber(n) >= tonumber(m)) or (not m)
-    if approval_ok ~= nil then ok = approval_ok end
-    hl(buf, row, ms2 - 1, me2 - 1, ok and "ReviewApprovalOk" or "ReviewApprovalMissing")
-  end
-
-  -- Auto-merge marker (only rendered when an auto-merge is armed).
-  local am = line:find("auto%-merge")
-  if am then hl(buf, row, am - 1, am - 1 + #"auto-merge", "ReviewAutoMerge") end
-
-  -- Ready-state segment.
-  for label in pairs(READY_OK) do
-    local s = line:find(label, 1, true)
-    if s then hl(buf, row, s - 1, s - 1 + #label, "ReviewReady") end
-  end
-  for label in pairs(READY_BLOCK) do
-    local s = line:find(label, 1, true)
-    if s then hl(buf, row, s - 1, s - 1 + #label, "ReviewBlocker") end
-  end
-end
-
----Highlights a section header line `── Foo ──`.
-local function highlight_section_header(buf, row, line)
-  hl(buf, row, 0, #line, "ReviewSectionHeader")
-end
-
----Apply highlights for the Info panel.
----@param buf integer
----@param lines string[]
----@param line_targets table<integer, table>
-function M.apply_info(buf, lines, line_targets)
-  for i, line in ipairs(lines) do
-    local row = i - 1
-    local target = line_targets[i]
-    if target and target.kind == "header" then
-      highlight_iid_header(buf, row, line, target.approval_ok)
-    elseif target and target.kind == "section_header" then
-      highlight_section_header(buf, row, line)
-    elseif target and target.kind == "section_body" then
-      -- Within section bodies, apply contextual highlights.
-      if target.section == "approvals" then
-        -- Rule / verdict lines carry their group: the renderer knows whether
-        -- a rule is satisfied, and rule names are free text.
-        if target.hl then hl(buf, row, 0, #line, target.hl) end
-        hl_pattern(buf, row, line, "%(none%)", "ReviewMuted")
-        hl_pattern(buf, row, line, "@[%w_%-%.]+", "ReviewAuthor")
-      elseif target.section == "target_branch" then
-        -- Only the "behind / conflicts" line carries a group.
-        if target.hl then hl(buf, row, 0, #line, target.hl) end
-        hl_pattern(buf, row, line, "%(unset%)", "ReviewMuted")
-      elseif target.section == "pipeline" then
-        -- The renderer knows the status; `hl_end` limits it to "icon status".
-        if target.hl then hl(buf, row, 0, target.hl_end or #line, target.hl) end
-      elseif target.section == "draft" then
-        hl_pattern(buf, row, line, "%[[ x]%]%s*%w+", "ReviewDraft")
-      elseif target.section == "labels" or target.section == "milestone" or target.section == "assignees" or target.section == "reviewers" then
-        hl_pattern(buf, row, line, "%(none%)", "ReviewMuted")
-        hl_pattern(buf, row, line, "@[%w_%-%.]+", "ReviewAuthor")
-      elseif target.section == "time_estimate" or target.section == "time_spent" then
-        hl_pattern(buf, row, line, "%(none%)", "ReviewMuted")
-      elseif target.section == "description" then
-        hl_pattern(buf, row, line, "%(empty%)", "ReviewMuted")
-      elseif target.section == "participants" then
-        hl_pattern(buf, row, line, "@[%w_%-%.]+", "ReviewAuthor")
-      end
-    end
-  end
-end
-
 -- --------------------------------------------------------------- Commits
 
 ---Highlights one commit line: `<short_sha>  <author> — <subject>`.
@@ -294,9 +158,9 @@ function M.apply_commits(buf, lines, line_targets)
 end
 
 ---Applies pre-computed highlight spans. For renderers that know their
----columns while building a line (the Commits panel) — cheaper and exact,
----where re-finding the fields with patterns would trip over subjects that
----look like them.
+---columns while building a line (the Info and Commits panels) — cheaper and
+---exact, where re-finding the fields with patterns would trip over subjects
+---that look like them.
 ---@param buf integer
 ---@param marks { [1]: integer, [2]: integer, [3]: integer, [4]: string }[]
 ---  { row (0-indexed), start_col, end_col (exclusive), hl_group }
