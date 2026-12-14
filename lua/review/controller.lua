@@ -57,6 +57,17 @@ local LIFECYCLE_AUGROUP = "ReviewLifecycle"
 ---@type table<integer, ReviewCtx>
 local ctx_by_tab = {}
 
+-- MRs whose session is on its way up (see start_session): key -> os.time()
+-- it started. An entry older than STARTING_TIMEOUT_S counts as lost, so a
+-- start that died half-way cannot lock its MR out for good.
+---@type table<string, integer>
+local starting = {}
+local STARTING_TIMEOUT_S = 120
+
+local function starting_key(remote, iid)
+  return table.concat({ tostring(remote.host), tostring(remote.path or remote.owner_repo), tostring(iid) }, "\n")
+end
+
 -- Per-session re-entrancy guard for close().
 ---@type table<integer, boolean>
 local closing_by_tab = {}
@@ -455,8 +466,27 @@ local function start_session(provider, remote, branch, full, initial_mode, opts)
   initial_mode = initial_mode or "info"
   opts = opts or {}
 
+  -- One session per MR. The callers look for one before they load the MR,
+  -- so a command run twice finds none both times and both get here. The
+  -- first starts the session; the second finds it there and shows it -- or
+  -- finds it still on its way up (opening the diff takes a while, and other
+  -- callbacks run meanwhile) and opens nothing: no second tab for the MR.
+  local existing = M.find_session_by_mr(remote.host, remote.path or remote.owner_repo, full.mr.iid)
+  if existing then
+    pcall(vim.api.nvim_set_current_tabpage, existing)
+    if opts.on_ready then opts.on_ready(existing) end
+    return
+  end
+  local key = starting_key(remote, full.mr.iid)
+  if starting[key] and os.time() - starting[key] < STARTING_TIMEOUT_S then
+    notify(string.format("!%s is already opening", tostring(full.mr.iid)))
+    return
+  end
+  starting[key] = os.time()
+
   diffview_int.open(full.mr, function(ok, err, repo)
     if not ok then
+      starting[key] = nil
       notify((err or "failed to open diffview"), vim.log.levels.ERROR)
       return
     end
@@ -496,6 +526,7 @@ local function start_session(provider, remote, branch, full, initial_mode, opts)
       mr = full.mr,
       tabnr = tabnr,
     }
+    starting[key] = nil
 
     readonly.apply()
     setup_visual_keymaps()

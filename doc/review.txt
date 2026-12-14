@@ -230,7 +230,8 @@ Dialog keys ~
 
   With multiple sessions running, multiple `:Review` invocations build up
   multiple tabs. If the target MR already has a session, that tab is
-  focused instead of duplicating.
+  focused instead of duplicating -- also when the command is run twice in
+  a row, before the first session has loaded: the MR gets one tab.
 
   Use |:ReviewOpen| / |:ReviewClose| for the state-change write ops, and
   |:ReviewWeb| to jump straight to the forge's web UI.
