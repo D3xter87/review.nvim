@@ -6,6 +6,11 @@
 --
 -- NOTE: <C-s> in a terminal is swallowed by TTY flow control (XOFF) unless the
 -- user runs `stty -ixon`. It works out of the box in GUIs (Neovide, etc.).
+--
+-- One prompt at a time (see review.ui.float): `open` while a prompt is up
+-- opens nothing and returns the one that is there, so what is being typed
+-- in it is neither covered nor lost; neither `on_submit` nor `on_cancel` of
+-- that call ever runs.
 
 local M = {}
 
@@ -20,6 +25,10 @@ local float = require("review.ui.float")
 ---}
 function M.open(opts)
   opts = opts or {}
+  local title = opts.title or "input"
+  local open_prompt = float.on_screen("prompt", title)
+  if open_prompt then return open_prompt.buf, open_prompt.win end
+
   local prefill = opts.prefill or {}
   local filetype = opts.filetype or "markdown"
 
@@ -29,7 +38,7 @@ function M.open(opts)
   end
 
   local win = float.open(buf, {
-    title = opts.title or "input",
+    title = title,
     footer = float.footer({ "<C-s>=submit", "normal: <CR>=submit", float.CANCEL }),
     width = math.floor(vim.o.columns * 0.6),
     height = math.max(8, math.floor(vim.o.lines * 0.4)),
@@ -38,6 +47,7 @@ function M.open(opts)
   })
 
   local life = float.lifetime(win, opts.on_cancel)
+  float.track("prompt", { title = title, buf = buf, win = win, is_closed = life.is_closed })
 
   local function submit()
     local lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)

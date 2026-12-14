@@ -38,6 +38,9 @@
 -- `header` is a string, a list of lines, or a function of the current
 -- values returning the lines; `refresh()` on the third value `open`
 -- returns redraws it (and resizes the float) once what it reads changed.
+--
+-- One form at a time (see review.ui.float): `open` while a form is up opens
+-- nothing and hands back the one that is there.
 
 local M = {}
 
@@ -163,7 +166,13 @@ end
 ---}
 ---`values[id]` is the field's value; for a checkbox with `input` it is the
 ---input's value when ticked and false when not.
+---With a form already open nothing opens: its buffer, window and handle are
+---returned, and neither `on_submit` nor `on_cancel` of this call ever runs.
 function M.open(opts)
+  local title = opts.title or "Form"
+  local open_form = float.on_screen("form", title)
+  if open_form then return open_form.buf, open_form.win, open_form.handle end
+
   -- One order in every dialog: the fields with a value (text, choice, a box
   -- with a value) first, the plain boxes after them, each group in the
   -- order given.
@@ -322,7 +331,7 @@ function M.open(opts)
   render()
 
   win = float.open(buf, {
-    title = opts.title or "Form",
+    title = title,
     footer = footer,
     width = width,
     height = math.min(#line_targets, math.floor(vim.o.lines * 0.6)),
@@ -485,12 +494,14 @@ function M.open(opts)
   float.map(buf, "e", edit)
   float.map(buf, { "<Esc>", "<C-c>", "q" }, life.cancel)
 
-  return buf, win, {
+  local handle = {
     refresh = function()
       if not closed() then render() end
     end,
     is_open = function() return not closed() end,
   }
+  float.track("form", { title = title, buf = buf, win = win, is_closed = closed, handle = handle })
+  return buf, win, handle
 end
 
 return M

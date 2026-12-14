@@ -10,8 +10,86 @@
 --                        is ticked and its value edited); on an action
 --                        line <CR> runs it; in a picker <CR> confirms
 --   <Esc> / <C-c> / q    cancel
+--
+-- One float of a kind -- a form, a picker, a prompt -- at a time in a
+-- tabpage (see `M.on_screen`). The commands load their data before they
+-- open one, so a command run twice would otherwise put a second, identical
+-- float over the first once its data arrives: with none of what was ticked
+-- or typed in the first, and that blank one is what gets submitted.
 
 local M = {}
+
+-- The floats on screen: { kind, title, buf, win, is_closed, order, ... }.
+-- `order` counts them as they open, so the later of two is known to sit on
+-- top.
+local tracked = {}
+local opened = 0
+
+---The float of `kind` in the current tabpage -- a float belongs to the
+---tabpage it was opened in, and one left open elsewhere is in nobody's way
+---here. Forgets the ones that are gone.
+local function find(kind)
+  local tab = vim.api.nvim_get_current_tabpage()
+  local found
+  for i = #tracked, 1, -1 do
+    local entry = tracked[i]
+    if entry.is_closed() or not vim.api.nvim_win_is_valid(entry.win) then
+      table.remove(tracked, i)
+    elseif entry.kind == kind and vim.api.nvim_win_get_tabpage(entry.win) == tab then
+      found = entry
+    end
+  end
+  return found
+end
+
+---Whether focus is in a float lying over `entry`: one of ours opened after
+---it, or a float that is not ours at all (a `vim.ui.select` picker).
+local function covered(entry)
+  local cur = vim.api.nvim_get_current_win()
+  if vim.api.nvim_win_get_config(cur).relative == "" then return false end
+  for _, other in ipairs(tracked) do
+    if other.win == cur then return other.order > entry.order end
+  end
+  return true
+end
+
+---The float of `kind` on screen in this tabpage, nil when there is none --
+---then the caller opens its own and hands it to `M.track`. When there is
+---one the caller opens nothing.
+---
+---Asked for with focus in it (or in a float over it) and under the same
+---`title`, it is the same command arriving a second time: nothing is said.
+---Anything else is a request made elsewhere, possibly for another target
+---under the same title (a reply to another thread): the open float gets the
+---focus -- unless a float over it has it -- and a warning names it, so what
+---is typed next is not taken for the new request.
+---@param kind "form"|"picker"|"prompt"
+---@param title string|nil
+---@return table|nil
+function M.on_screen(kind, title)
+  local entry = find(kind)
+  if not entry then return nil end
+  local on_it = vim.api.nvim_get_current_win() == entry.win or covered(entry)
+  if not on_it then vim.api.nvim_set_current_win(entry.win) end
+  if not on_it or vim.trim(title or "") ~= entry.title then
+    require("review.util.notify").warn(("\"%s\" is open - finish or cancel it first"):format(entry.title))
+  end
+  return entry
+end
+
+---Puts `entry` among the floats on screen as the one of `kind`. Extra
+---fields are kept for the caller (`M.on_screen` returns the same table).
+---@param kind "form"|"picker"|"prompt"
+---@param entry table  { title: string|nil, buf: integer, win: integer, is_closed: fun(): boolean }
+---@return table entry
+function M.track(kind, entry)
+  opened = opened + 1
+  entry.kind = kind
+  entry.order = opened
+  entry.title = vim.trim(entry.title or "")
+  table.insert(tracked, entry)
+  return entry
+end
 
 ---@param filetype string
 ---@return integer buf

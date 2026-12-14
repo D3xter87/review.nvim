@@ -207,6 +207,16 @@ Dialog keys ~
   assignees, reviewers, labels and issues to close over two. "…" marks
   what does not fit.
 
+  One dialog, one picker and one text input at a time in a tabpage.
+  Running a command twice in a row, before the first has loaded, opens
+  one float, not a second, blank one over it: what you ticked or typed
+  stays. Asking for another float of the same kind while one is open --
+  from another window, or a different one (another dialog, a reply to
+  another thread) -- opens nothing either: the open one gets the focus
+  and a warning names it; finish or cancel it first. A dialog's own
+  pickers and inputs open over it as before, and a float left open in
+  another tabpage is in nobody's way.
+
 ------------------------------------------------------------------------------
                                                                      *:Review*
 :Review [{branch}|!{iid}]                       ~

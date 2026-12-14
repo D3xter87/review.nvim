@@ -88,7 +88,9 @@ with feature parity.
   top, then the values (text, choices), then the checkboxes, then the `▶`
   actions. `<Space>` only toggles, `<CR>` / `e` edits (a box with a value
   is ticked and its value edited), `<CR>` on `▶` runs the action, `<Esc>`
-  / `q` cancels — listed in each float's footer.
+  / `q` cancels — listed in each float's footer. One dialog, picker and
+  text input at a time in a tabpage: a command run twice never puts a
+  second, blank float over the one you are filling in.
 - **Close issue on merge** writes a closing line per issue (`Closes
   PROJ-123`, `Closes #12`) into the MR/PR description right before merging,
   so the merge closes the issue too — on GitLab and GitHub alike. The issue

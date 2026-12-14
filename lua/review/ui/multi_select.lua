@@ -7,6 +7,10 @@
 --   <Esc>/<C-c>/q    cancel
 --
 -- The cursor starts on the first ticked line.
+--
+-- One picker at a time (see review.ui.float): `open` while a picker is up
+-- opens nothing and returns the one that is there, with its ticks; neither
+-- `on_submit` nor `on_cancel` of that call ever runs.
 
 local M = {}
 
@@ -29,6 +33,10 @@ function M.open(opts)
   local items = opts.items or {}
   local selected = vim.deepcopy(opts.selected_ids or {})
   local single = opts.single == true
+  local title = opts.title or "Pick"
+
+  local open_picker = float.on_screen("picker", title)
+  if open_picker then return open_picker.buf, open_picker.win end
 
   if #items == 0 then
     vim.notify("nothing to pick", vim.log.levels.WARN, { title = "Review" })
@@ -50,7 +58,7 @@ function M.open(opts)
   render()
 
   local win = float.open(buf, {
-    title = opts.title or "Pick",
+    title = title,
     footer = float.footer(single
       and { "<Space>=select", "<CR>=done", float.CANCEL }
       or  { "<Space>=toggle", "<CR>=done", float.CANCEL }),
@@ -66,6 +74,7 @@ function M.open(opts)
   end
 
   local life = float.lifetime(win, opts.on_cancel)
+  float.track("picker", { title = title, buf = buf, win = win, is_closed = life.is_closed })
 
   local function toggle()
     local item = items[vim.api.nvim_win_get_cursor(win)[1]]
