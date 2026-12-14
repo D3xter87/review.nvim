@@ -464,6 +464,10 @@ Close issue on merge                            ~
   an error -- merging without the references would silently drop what you
   ticked. Run |:ReviewMerge| again once the problem is gone.
 
+  The confirmation names the issues the merge went out with -- "!7 merged,
+  closes #12", "auto-merge scheduled for !7, closes #12" -- and says
+  nothing about issues when the box was off.
+
   What the forge does with it ~
 
   * GitLab and GitHub close their own issues (`#12`) on a closing keyword

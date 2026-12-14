@@ -238,6 +238,11 @@ function M.run(target_opts)
           payload.default_commit_body = loaded.body
         end
 
+        -- Said with the confirmation, so what was ticked can be read back:
+        -- a merge that closes nothing confirms without it.
+        local refs = choices.close_issues or {}
+        local closes = #refs > 0 and (", closes " .. table.concat(refs, ", ")) or ""
+
         ---@param description_changed boolean  closing lines were just written
         local function do_merge(description_changed)
           notify_util.progress((action == "auto_merge"
@@ -254,7 +259,7 @@ function M.run(target_opts)
               return
             end
             if action == "auto_merge" then
-              notify("auto-merge scheduled for !" .. tostring(mr.iid))
+              notify("auto-merge scheduled for !" .. tostring(mr.iid) .. closes)
               -- Kick off a background poller — survives review session
               -- teardown and notifies the user when the merge lands or the
               -- pipeline fails.
@@ -275,7 +280,7 @@ function M.run(target_opts)
                 controller.refresh_mr_details()
               end
             else
-              notify("!" .. tostring(mr.iid) .. " merged")
+              notify("!" .. tostring(mr.iid) .. " merged" .. closes)
               fire_on_merged(target_ctx, choices.close_issues or {}, updated)
               -- Tear down the local session ONLY when this merge was for the
               -- active review. Out-of-band merges leave the session intact.
