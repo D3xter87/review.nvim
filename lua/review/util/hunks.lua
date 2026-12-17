@@ -24,8 +24,8 @@ local cache = {}
 ---  pos    = { [line] = {new_line=, old_line=} } -- position opts to send for a
 ---           comment anchored on that line (old_line absent for added lines,
 ---           new_line absent for removed lines, both present for context).
-local function parse(base_sha, head_sha, path)
-  local root = rebase.repo_root()
+local function parse(base_sha, head_sha, path, root)
+  root = root or rebase.repo_root()
   if not root then return nil end
 
   local out = vim.fn.systemlist({
@@ -75,11 +75,14 @@ local function parse(base_sha, head_sha, path)
   return res
 end
 
-local function get(base_sha, head_sha, path)
+---`root`: the repository to diff in. nil = the one of the cwd, which is right
+---for a call made from the session's own tab; a caller that may run while
+---another tab (with its own cwd) is current passes the session's repo.
+local function get(base_sha, head_sha, path, root)
   local key = (base_sha or "") .. (head_sha or "") .. (path or "")
   local entry = cache[key]
   if not entry then
-    entry = parse(base_sha, head_sha, path) or { old = { ranges = {}, pos = {} }, new = { ranges = {}, pos = {} } }
+    entry = parse(base_sha, head_sha, path, root) or { old = { ranges = {}, pos = {} }, new = { ranges = {}, pos = {} } }
     cache[key] = entry
   end
   return entry
@@ -87,18 +90,20 @@ end
 
 ---List of {start, end} hunk ranges for `side` ("old"|"new"), or {}.
 ---@param side "old"|"new"
+---@param root string|nil  repository to diff in (default: the cwd's)
 ---@return { start:integer, ["end"]:integer }[]
-function M.ranges(base_sha, head_sha, path, side)
-  local e = get(base_sha, head_sha, path)
+function M.ranges(base_sha, head_sha, path, side, root)
+  local e = get(base_sha, head_sha, path, root)
   return (side == "old" and e.old or e.new).ranges
 end
 
 ---Position opts {new_line=?, old_line=?} for `line` on `side`, or nil if the
 ---line is not part of the diff on that side.
 ---@param side "old"|"new"
+---@param root string|nil  repository to diff in (default: the cwd's)
 ---@return { new_line:integer|nil, old_line:integer|nil }|nil
-function M.pos(base_sha, head_sha, path, side, line)
-  local e = get(base_sha, head_sha, path)
+function M.pos(base_sha, head_sha, path, side, line, root)
+  local e = get(base_sha, head_sha, path, root)
   return (side == "old" and e.old or e.new).pos[line]
 end
 
