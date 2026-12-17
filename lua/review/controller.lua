@@ -122,9 +122,14 @@ end
 ---Redraws a session's panel, if that panel is the one on screen.
 ---@param tabnr integer
 function M.refresh_panel(tabnr)
-  if vim.api.nvim_get_current_tabpage() == tabnr and bottom_panel.is_open() then
-    bottom_panel.refresh()
+  if vim.api.nvim_get_current_tabpage() == tabnr then
+    if bottom_panel.is_open() then bottom_panel.refresh() end
+    return
   end
+  -- Its tab is not the current one: the panel is drawn again when the tab
+  -- is entered.
+  local session = state_mod.get_for_tab(tabnr)
+  if session and session.panel then session.panel.stale = true end
 end
 
 -- Seconds a count of the MR against its target counts as current (FocusGained).
@@ -315,8 +320,9 @@ function M.refresh_discussions(tabnr)
     end
     -- bottom_panel reads the ACTIVE session's panel state, so touching it from
     -- another tab would either act on the wrong panel or index a nil session.
-    if vim.api.nvim_get_current_tabpage() == ctx.tabnr
-        and bottom_panel.is_open() then
+    if vim.api.nvim_get_current_tabpage() ~= ctx.tabnr then
+      if session and session.panel then session.panel.stale = true end
+    elseif bottom_panel.is_open() then
       bottom_panel.refresh()
     end
     -- Anchors FIRST: the float re-reads its threads through them, so

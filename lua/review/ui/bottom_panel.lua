@@ -1694,6 +1694,7 @@ end
 function M.refresh()
   local p = panel_state()
   if not p.buf or not vim.api.nvim_buf_is_valid(p.buf) then return end
+  p.stale = nil
   M.set_mode(p.mode or "commits")
 end
 
@@ -1772,14 +1773,21 @@ end
 
 -- The Info rows are broken to the panel's width when they are drawn: a
 -- panel that changed width is drawn again (TabEnter: the terminal may have
--- been resized while the session's tab was not the current one).
+-- been resized while the session's tab was not the current one). So is a
+-- panel whose data changed while its tab was away (`stale`, set by the
+-- controller instead of drawing into another tab's panel).
 pcall(vim.api.nvim_create_autocmd, { "WinResized", "VimResized", "TabEnter" }, {
   group = vim.api.nvim_create_augroup("ReviewPanelResize", { clear = true }),
   callback = function()
     vim.schedule(function()
-      if not info_visible() then return end
       local p = panel_state()
+      if not p or not p.buf or not vim.api.nvim_buf_is_valid(p.buf) then return end
       if not p.win or not vim.api.nvim_win_is_valid(p.win) then return end
+      if p.stale then
+        p.stale = nil
+        return M.refresh()
+      end
+      if not info_visible() then return end
       if p.info_width ~= panel_text_width() then M.refresh() end
     end)
   end,
