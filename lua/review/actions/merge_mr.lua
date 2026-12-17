@@ -72,6 +72,13 @@ local function fire_on_merged(ctx, refs, merged)
   end
 end
 
+---The MR has merged: the private summary an AI review kept for it
+---(|review-ai|) has nothing left to prepare for.
+---@param ctx table
+local function forget_ai_summary(ctx)
+  pcall(function() require("review.ai").forget(ctx) end)
+end
+
 ---Once a merge has landed (right away, or when auto-merge completes): if the
 ---merged branch is STILL the one checked out locally, moves to the branch it
 ---was merged into and fast-forwards that to origin, so the merge is there
@@ -266,6 +273,7 @@ function M.run(target_opts)
               auto_merge_watcher.watch(target_ctx, {
                 on_merged = function(merged)
                   fire_on_merged(target_ctx, choices.close_issues or {}, merged)
+                  forget_ai_summary(target_ctx)
                   checkout_target(mr)
                 end,
               })
@@ -282,6 +290,7 @@ function M.run(target_opts)
             else
               notify("!" .. tostring(mr.iid) .. " merged" .. closes)
               fire_on_merged(target_ctx, choices.close_issues or {}, updated)
+              forget_ai_summary(target_ctx)
               -- Tear down the local session ONLY when this merge was for the
               -- active review. Out-of-band merges leave the session intact.
               if not is_ephemeral then

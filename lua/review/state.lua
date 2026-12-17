@@ -30,6 +30,7 @@ local M = {}
 ---  the MR head against origin/<target> (review.git.divergence); `at` = os.time of the last count
 ---@field review { active: boolean, supported: boolean|nil, exists: boolean, count: integer, summary: string|nil }
 ---@field ci table|nil  CI/CD pipeline cache (review.ci)
+---@field ai ReviewAiState|nil  AI review: the run in progress, its summary (review.ai)
 
 ---@type table<integer, ReviewSession>
 M.sessions = {}

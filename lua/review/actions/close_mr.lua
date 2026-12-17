@@ -99,6 +99,9 @@ function M.run(target_opts)
                 if not ok then
                   notify((cerr or "failed to close MR"), vim.log.levels.ERROR); return
                 end
+                -- A closed MR needs no review: drop the private summary an
+                -- AI review kept for it (|review-ai|).
+                pcall(function() require("review.ai").forget(target_ctx) end)
                 if not v.delete_source then
                   notify(string.format("!%s closed", tostring(iid)))
                   return finish()

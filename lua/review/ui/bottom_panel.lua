@@ -1,4 +1,4 @@
--- Bottom split holding the rotating panel: info | pipeline | commits | notes.
+-- Bottom split holding the rotating panel: info | pipeline | commits | notes | ai.
 -- One buffer, mode-specific render + buffer-local keymaps. The active mode is
 -- stored in state.panel.mode; changing modes re-renders the buffer in place.
 --
@@ -15,6 +15,7 @@ local panel_hl = require("review.ui.panel_highlights")
 local commit_preview = require("review.ui.commit_preview")
 local git_log = require("review.git.log")
 local ci = require("review.ci")
+local ai = require("review.ai")
 
 local FT = "review-panel"
 
@@ -23,6 +24,7 @@ local TITLE = {
   info = "Info",
   notes = "Notes",
   pipeline = "Pipeline",
+  ai = "AI",
 }
 
 -- Each hint entry is a { key, label } pair so the winbar can spell out what
@@ -132,6 +134,8 @@ M.hooks = {
   on_review_start = nil,            -- fun()               P
   on_review_submit = nil,           -- fun()               S
   on_review_discard = nil,          -- fun()               X
+  on_ai_run = nil,                  -- fun()               r (AI mode)
+  on_ai_cancel = nil,               -- fun()               X (AI mode)
   on_close = nil,                   -- fun()
 }
 
@@ -1410,6 +1414,8 @@ local function render_comments()
         header = string.format("%s (global)  @%s", icon, (first and first.author) or "?")
       end
       if first_pending then header = header .. "  " .. panel_hl.PENDING_TAG end
+      -- Written by an AI review (|review-ai|), and still yours to edit or drop.
+      if first and ai.is_ai_note(first.id) then header = header .. "  " .. panel_hl.AI_TAG end
       table.insert(lines, header)
       p.line_targets[#lines] = {
         kind = "discussion_head",
@@ -1435,6 +1441,7 @@ local function render_comments()
           local first_line = true
           local who = "@" .. (n.author or "?")
           if n.pending then who = who .. " " .. panel_hl.PENDING_TAG end
+          if n.pending and ai.is_ai_note(n.id) then who = who .. " " .. panel_hl.AI_TAG end
           for _, l in ipairs(vim.split(n.body or "", "\n", { plain = true })) do
             if first_line then
               table.insert(lines, string.format("    ↳ %s: %s", who, l))
@@ -1508,11 +1515,237 @@ local function render_comments()
   end)
 end
 
+-- ---------------------------------------------------------------- AI panel
+--
+-- The private summary of the MR's AI review (|review-ai|): one line saying
+-- who wrote it, for which head and what became of its remarks, then the
+-- summary itself, wrapped to the panel. It is read here and nowhere else --
+-- nothing of it is ever sent to the forge.
+
+local PHASES = {
+  checking = "checking the MR",
+  threads = "reading the notes",
+  diffing = "reading the diff",
+  reading = "the model is working",
+  saving = "saving the notes",
+}
+
+---12345 -> "12.3k"
+local function short_count(n)
+  if n >= 1000000 then return string.format("%.1fM", n / 1000000) end
+  if n >= 10000 then return string.format("%.0fk", n / 1000) end
+  if n >= 1000 then return string.format("%.1fk", n / 1000) end
+  return tostring(n)
+end
+
+---The last `count` rows of `text` broken to `width`.
+local function tail_rows(text, width, count)
+  local rows = M._wrap_text(vim.trim(text), width)
+  local out = {}
+  for i = math.max(1, #rows - count + 1), #rows do out[#out + 1] = rows[i] end
+  return out
+end
+
+---One row of a remark: where it goes, then as much of it as fits.
+local function remark_row(prefix, body, width)
+  local text = prefix .. (body or ""):gsub("%s+", " ")
+  if vim.fn.strdisplaywidth(text) > width then
+    text = vim.fn.strcharpart(text, 0, math.max(1, width - 1)) .. "…"
+  end
+  return text
+end
+
+---What a running AI review is doing: its log, the tokens so far, and the
+---answer as far as the model has written it.
+---@param add fun(text: string, group: string|nil)
+---@param running table  ReviewAiState.running
+---@param width integer
+local function render_ai_live(add, running, width)
+  local live = running.live
+  if type(live) ~= "table" then return end
+
+  local tokens, parts = live.tokens or {}, {}
+  if tokens.input then parts[#parts + 1] = short_count(tokens.input) .. " in" end
+  if tokens.output then parts[#parts + 1] = short_count(tokens.output) .. " out" end
+  if tokens.thinking then
+    parts[#parts + 1] = short_count(tokens.thinking) .. " of them thinking"
+  elseif tokens.thinking_estimate then
+    parts[#parts + 1] = "thinking ~" .. short_count(tokens.thinking_estimate)
+  end
+  local elapsed = os.time() - (running.started or os.time())
+  add(string.format("tokens: %s  ·  %d:%02d", #parts > 0 and table.concat(parts, " · ") or "none yet",
+    math.floor(elapsed / 60), elapsed % 60), "ReviewMuted")
+  add("")
+  for _, entry in ipairs(live.log or {}) do
+    add(os.date("%H:%M:%S", entry.at) .. "  " .. entry.text)
+  end
+
+  local digest = live.answer ~= "" and require("review.ai.live").digest(live.answer) or nil
+  if digest then
+    add("")
+    add(string.format("answer so far: %d comment%s · %d repl%s · %d question%s · summary %s chars",
+      #digest.comments, #digest.comments == 1 and "" or "s",
+      #digest.replies, #digest.replies == 1 and "y" or "ies",
+      #digest.questions, #digest.questions == 1 and "" or "s",
+      short_count(digest.summary_chars)), "ReviewSectionHeader")
+    for _, c in ipairs(digest.comments) do
+      add(remark_row(string.format("  %s:%s%s  ", c.path ~= "" and c.path or "?", tostring(c.line or "?"),
+        c.suggestion and " [suggestion]" or ""), c.body, width))
+    end
+    for _, r in ipairs(digest.replies) do
+      add(remark_row(string.format("  ↳ %s  ", r.thread ~= "" and r.thread or "?"), r.body, width))
+    end
+    for _, q in ipairs(digest.questions) do
+      add(remark_row("  ? ", q, width))
+    end
+    if digest.writing ~= "" then
+      add("")
+      add("writing:", "ReviewMuted")
+      for _, row in ipairs(tail_rows(digest.writing, width - 2, 4)) do add("  " .. row) end
+    end
+  elseif (live.text or "") ~= "" then
+    add("")
+    for _, row in ipairs(tail_rows(live.text, width - 2, 4)) do add("  " .. row) end
+  end
+end
+
+---"claude · opus" of a run or of a stored summary.
+local function ai_who(provider, model)
+  if model and model ~= "" and model ~= "default" then
+    return tostring(provider or "?") .. " · " .. tostring(model)
+  end
+  return tostring(provider or "?")
+end
+
+local function ai_hints()
+  local st = ai.get()
+  local out = {}
+  if st and st.running then
+    table.insert(out, { "X", "cancel" })
+  else
+    table.insert(out, { "r", (st and st.doc) and "run again" or "run AI review" })
+  end
+  table.insert(out, { "h/[", "prev mode" })
+  table.insert(out, { "l/]", "next mode" })
+  table.insert(out, { "q", "end review" })
+  return out
+end
+
+local function render_ai()
+  local p = panel_state()
+  p.line_targets = {}
+  local lines, marks = {}, {}
+  local function add(text, group)
+    table.insert(lines, text)
+    if group then table.insert(marks, { #lines - 1, 0, #text, group }) end
+  end
+
+  local st = ai.get() or {}
+  local mr = state_mod.state.mr or {}
+  local width = panel_text_width()
+  p.ai_width = width
+
+  if st.running then
+    add(string.format("(AI review running: %s - %s, since %s)",
+      ai_who(st.running.provider, st.running.model),
+      PHASES[st.running.phase] or st.running.phase,
+      os.date("%H:%M", st.running.started)), "ReviewAiRunning")
+    render_ai_live(add, st.running, width)
+  elseif st.err then
+    add("(last run failed: " .. st.err:gsub("%s+", " ") .. ")", "ReviewBlocker")
+  end
+
+  -- While a review runs the panel shows what the model is doing; the
+  -- summary -- the new one -- appears when it is done.
+  local doc = st.doc
+  if st.running then
+    -- nothing more
+  elseif not doc then
+    if #lines > 0 then add("") end
+    add("(no AI review of this MR yet - r runs one)", "ReviewMuted")
+  else
+    if #lines > 0 then add("") end
+    local meta = doc.meta
+    local facts = {
+      ai_who(meta.ai_provider, meta.model),
+      meta.created or "?",
+      "head " .. tostring(meta.head_sha or "?"):sub(1, 8),
+      string.format("%s pending notes saved", meta.notes_created or "0"),
+    }
+    if tonumber(meta.replies_created) and tonumber(meta.replies_created) > 0 then
+      table.insert(facts, meta.replies_created .. " replies")
+    end
+    if tonumber(meta.threads_read) then
+      table.insert(facts, meta.threads_read .. " threads read")
+    end
+    if tonumber(meta.tokens_in) and tonumber(meta.tokens_out) then
+      table.insert(facts, string.format("%s in / %s out tokens",
+        short_count(tonumber(meta.tokens_in)), short_count(tonumber(meta.tokens_out))))
+    end
+    if tonumber(meta.notes_failed) and tonumber(meta.notes_failed) > 0 then
+      table.insert(facts, meta.notes_failed .. " not saved")
+    end
+    if tonumber(meta.not_anchored) and tonumber(meta.not_anchored) > 0 then
+      table.insert(facts, meta.not_anchored .. " without a line")
+    end
+    -- As many facts to a row as the panel is wide (it does not wrap).
+    local row = ""
+    for _, fact in ipairs(facts) do
+      local longer = row == "" and fact or (row .. "  ·  " .. fact)
+      if row ~= "" and vim.fn.strdisplaywidth(longer) > width then
+        add(row, "ReviewMuted")
+        row = fact
+      else
+        row = longer
+      end
+    end
+    add(row, "ReviewMuted")
+    if mr.head_sha and meta.head_sha and mr.head_sha ~= meta.head_sha then
+      add(string.format("⚠ written for %s - the MR is now at %s",
+        meta.head_sha:sub(1, 8), mr.head_sha:sub(1, 8)), "ReviewBlocker")
+    end
+    add("private: stays on this machine, never sent to the forge", "ReviewMuted")
+    add("")
+    for _, line in ipairs(M._wrap_text(doc.body or "", width)) do
+      add(line, line:match("^#+ ") and "ReviewSectionHeader" or nil)
+    end
+  end
+
+  -- A running review is followed like a log: the newest row stays in view,
+  -- unless the reader has moved up in the panel to read. When it ends, the
+  -- summary is shown from its top.
+  local win_ok = p.win and vim.api.nvim_win_is_valid(p.win)
+  local follow = false
+  if st.running and win_ok then
+    local at = vim.api.nvim_win_get_cursor(p.win)[1]
+    follow = not p.ai_live or vim.api.nvim_get_current_win() ~= p.win
+        or at >= vim.api.nvim_buf_line_count(p.buf)
+  end
+  local ended = p.ai_live and not st.running
+  p.ai_live = st.running ~= nil or nil
+
+  set_lines(lines)
+  panel_hl.clear(p.buf)
+  panel_hl.apply_marks(p.buf, marks)
+  if win_ok and (follow or ended) then
+    pcall(vim.api.nvim_win_set_cursor, p.win, { follow and #lines or 1, 0 })
+  end
+
+  clear_buffer_keymaps()
+  map("r", function()
+    if M.hooks.on_ai_run then M.hooks.on_ai_run() end
+  end)
+  map("X", function()
+    if M.hooks.on_ai_cancel then M.hooks.on_ai_cancel() end
+  end)
+end
+
 local RENDERERS = {
   commits = render_commits,
   info = render_description,
   notes = render_comments,
   pipeline = render_pipeline,
+  ai = render_ai,
 }
 
 -- ---------------------------------------------------------------- public API
@@ -1549,6 +1782,14 @@ local function review_badge()
   return string.format("%%#ReviewPending#REVIEW · %d pending%%*", review.count or 0)
 end
 
+---"AI review running" (winbar markup) while one is, nil otherwise. Shown in
+---every mode: it takes minutes, and its notes arrive wherever the user is.
+local function ai_badge()
+  local st = ai.get()
+  if not (st and st.running) then return nil end
+  return "%#ReviewAiRunning#AI review running%*"
+end
+
 local function build_winbar(mode)
   local title = TITLE[mode] or "Panel"
   local hint_list = HINTS[mode]
@@ -1557,10 +1798,14 @@ local function build_winbar(mode)
   elseif mode == "pipeline" then
     hint_list = pipeline_hints()
     title = title .. " (" .. ci.capabilities().name .. ")"
+  elseif mode == "ai" then
+    hint_list = ai_hints()
   end
   local hints = format_hints(hint_list)
   local badge = review_badge()
   if badge then title = title .. "  " .. badge end
+  local running = ai_badge()
+  if running then title = title .. "  " .. running end
   if mode == "notes" then
     local unresolved, total = discussion_util.counts(state_mod.state.discussions)
     local status_icon
@@ -1629,6 +1874,7 @@ end
 function M.set_mode(mode)
   if not RENDERERS[mode] then return end
   if mode == "pipeline" and not ci.enabled() then return end
+  if mode == "ai" and not ai.enabled() then return end
   local p = panel_state()
   local switched = p.mode ~= mode
   -- A commit float belongs to the rows it was opened from: a re-render or a
@@ -1655,6 +1901,15 @@ function M.set_mode(mode)
   -- a switch -- a re-render must never start a fetch (the fetch re-renders).
   if switched and (mode == "info" or mode == "pipeline") then
     ci.ensure_fresh(vim.api.nvim_get_current_tabpage())
+  end
+end
+
+---Only the winbar of the mode on screen (it carries the "AI review running"
+---marker and the hints), without drawing the rows again.
+function M.refresh_winbar()
+  local p = panel_state()
+  if p and p.mode and p.win and vim.api.nvim_win_is_valid(p.win) then
+    pcall(vim.api.nvim_set_option_value, "winbar", build_winbar(p.mode), { win = p.win })
   end
 end
 
@@ -1699,11 +1954,14 @@ function M.refresh()
 end
 
 ---Public mode order used by the `[` / `]` keymaps. Pipeline sits next to
----Info (both describe the MR) and only exists with `ci.enabled`.
+---Info (both describe the MR) and only exists with `ci.enabled`; AI comes
+---last, after the notes its review writes, and only with `ai.enabled`.
 ---@return string[]
 local function mode_cycle()
-  if ci.enabled() then return { "info", "pipeline", "commits", "notes" } end
-  return { "info", "commits", "notes" }
+  local cycle = ci.enabled() and { "info", "pipeline", "commits", "notes" }
+      or { "info", "commits", "notes" }
+  if ai.enabled() then table.insert(cycle, "ai") end
+  return cycle
 end
 
 ---Switches to the mode `step` slots away from the current one (1 = next,
@@ -1766,6 +2024,7 @@ function M.open(initial_mode)
   -- A mode that is switched off (Pipeline without `ci.enabled`) would leave
   -- the new panel blank.
   if initial_mode == "pipeline" and not ci.enabled() then initial_mode = "info" end
+  if initial_mode == "ai" and not ai.enabled() then initial_mode = "info" end
   -- Rows of a panel that was closed say nothing about this empty buffer.
   p.line_targets = {}
   M.set_mode(initial_mode)
@@ -1787,8 +2046,12 @@ pcall(vim.api.nvim_create_autocmd, { "WinResized", "VimResized", "TabEnter" }, {
         p.stale = nil
         return M.refresh()
       end
-      if not info_visible() then return end
-      if p.info_width ~= panel_text_width() then M.refresh() end
+      -- Info and AI are the two modes that break their text to the width.
+      if p.mode == "info" then
+        if p.info_width ~= panel_text_width() then M.refresh() end
+      elseif p.mode == "ai" then
+        if p.ai_width ~= panel_text_width() then M.refresh() end
+      end
     end)
   end,
 })

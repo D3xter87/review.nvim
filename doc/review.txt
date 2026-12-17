@@ -17,6 +17,7 @@ CONTENTS                                                     *review-contents*
        :ReviewOpen ...................................... |:ReviewOpen|
        :ReviewApprove / :ReviewRevoke ................... |:ReviewApprove|
        Pending review (start / submit / discard) ........ |review-pending|
+       :ReviewGlados (AI review) ........................ |review-ai|
        Dialog keys ...................................... |review-dialog-keys|
        :ReviewMerge ..................................... |:ReviewMerge|
        Close issue on merge ............................. |review-close-issue|
@@ -30,6 +31,7 @@ CONTENTS                                                     *review-contents*
        :ReviewInfo / :ReviewCommits / :ReviewNotes ...... |:ReviewInfo|
   8. Bottom panel ........................................ |review-panel|
        Pipeline (CI/CD) ................................. |review-ci|
+       AI summary ....................................... |review-panel-ai|
   9. Diffview key-map .................................... |review-diff-keys|
  10. Notes in the code ................................... |review-note-preview|
        Unresolved-thread navigation ..................... |review-notes-nav|
@@ -74,6 +76,8 @@ just the system `curl` binary.
     (HTTPS, SSH, or scp-style). The plugin uses `git remote get-url origin`
     to detect host and project path.
   - A personal access token (see |review-auth|).
+  - Optional, for AI reviews (|review-ai|): the Claude Code CLI (`claude`)
+    on PATH and signed in -- or an adapter of your own.
 
 ==============================================================================
 3. Installation                                          *review-installation*
@@ -86,7 +90,7 @@ With `lazy.nvim`: >lua
       cmd = {
         "Review", "ReviewOpen",
         "ReviewApprove", "ReviewRevoke",
-        "ReviewStart", "ReviewSubmit", "ReviewDiscard",
+        "ReviewStart", "ReviewSubmit", "ReviewDiscard", "ReviewGlados",
         "ReviewInfo", "ReviewCommits", "ReviewNotes",
         "ReviewMerge", "ReviewRebase", "ReviewCreate", "ReviewClose",
       },
@@ -341,6 +345,235 @@ Dialog keys ~
       and prefilled into the `:ReviewSubmit` prompt).
     * Only the first 100 review threads of a PR are inspected for pending
       comments.
+
+------------------------------------------------------------------------------
+                                                                   *review-ai*
+                                                               *:ReviewGlados*
+:ReviewGlados [{model}]                         ~
+
+  An AI review of the session's MR/PR. An LLM reads the MR's title,
+  description, commits and diff, and the conversation the MR already has,
+  and what it has to say becomes two things:
+
+    pending notes     line comments, suggestions (code the author can apply
+                      with one click), replies in existing threads and
+                      general questions -- saved as
+                      PENDING notes of your review (|review-pending|). You
+                      edit them (`e`), delete the ones you disagree with
+                      (`d`) and publish the rest with |:ReviewSubmit|, under
+                      your own name. Nothing is public before that.
+    a summary         what the change does, where its risks are, what to
+                      check by hand. For you alone: it is shown in the
+                      panel's AI mode (|review-panel-ai|), kept in a file on
+                      this machine, and never sent to the forge -- nor put
+                      into the `:ReviewSubmit` prompt.
+
+  Nothing is sent anywhere until you run one: `:ReviewGlados`, or `r` in
+  the AI panel, is what sends the MR's title, description, commit subjects,
+  diff and notes (other people's included, see "The conversation" below)
+  to the LLM provider -- opening a review, or the AI panel, does not. To
+  take the feature away altogether (no AI panel mode, and a run refuses): >lua
+    require("review").setup({ ai = { enabled = false } })
+<
+  Who reviews ~
+
+  `ai.provider` and `ai.model` in |review-config|. With both set the review
+  starts without a question; a missing one is asked for in a picker
+  (`<Space>` selects, `<CR>` takes it -- |review-dialog-keys|), and
+  `ai.ask = true` always asks, with the picker starting on the configured
+  values. The models offered come from `ai.models[provider]`; a provider
+  without such a list runs on its own default model. A provider is only
+  asked for when there is more than one. `:ReviewGlados sonnet` names the
+  model on the spot.
+
+  The built-in provider is `claude`: the Claude Code CLI (`claude` on PATH,
+  signed in), run headless on your own login -- no API key. It gets no
+  tools and none of your Claude Code setup (CLAUDE.md, hooks, plugins, MCP
+  servers), and the CLI keeps no transcript of the run: it reads what it
+  is sent and answers, nothing else. A model is whatever `claude --model`
+  takes: an alias (`opus`, `sonnet`, `haiku`) or a full model name. (A
+  server-side helper your Claude Code login has switched on, such as an
+  advisor model, may still be consulted by the model; it shows in the log
+  as "consulting ...".)
+
+  What happens ~
+
+  1. The MR is checked: it must be open, and the session must be on its
+     current head. If commits were pushed since the review was opened,
+     reopen it first -- the notes would be anchored to lines that moved.
+  2. The MR's notes are fetched from the forge as they are at that
+     moment (with `ai.threads`, the default) -- see "The conversation".
+  3. The diff is read (`base...head`, what the diff view shows). Files
+     matching `ai.exclude` (lock files and the like) and binary files are
+     left out; so are files that no longer fit `ai.max_diff_bytes`. A file
+     is in whole or not at all -- nothing is cut in the middle -- and every
+     file left out is named in the summary.
+  4. The model works. This takes a while; the winbar shows
+     `AI review running` in every panel mode, the AI mode shows what the
+     model is doing (|review-panel-ai|), and `X` there cancels it. The
+     session stays usable meanwhile.
+  5. Every line the model names is checked against the diff. A remark whose
+     line is not part of it is not sent anywhere: it is kept in the summary
+     under "Remarks without a line". A suggestion has to replace new-side
+     lines inside one hunk, like the ones `s` writes. A reply has to name
+     a thread the model was shown.
+  6. The notes and replies are saved as pending ones, one after another,
+     and review mode switches on (a notification says so). The ones the
+     forge refuses are kept in the summary too, with its reason.
+
+  If the MR got new commits while the model was reading, the whole result
+  is dropped with a warning: its line numbers describe another diff.
+
+  In the Notes panel the notes and replies of an AI review carry an `(ai)`
+  tag next to `(pending)`. The tag is local -- nothing in the note's text marks it, as
+  that text is what gets published -- so it is known for notes saved from
+  this machine, and it is gone once they are submitted. To the forge they
+  are your pending notes: |:ReviewDiscard| deletes them along with your
+  own.
+
+  The conversation ~
+                                                           *review-ai-threads*
+  With `ai.threads` (the default) the model is shown what the MR's
+  conversation holds when the review starts: every thread -- its place in
+  the code, whether it is open or resolved, and its notes with their
+  writers -- and your own pending notes, the ones an earlier AI review
+  drafted marked as such. Three things follow:
+
+    no repeats      A point a thread or a pending note already makes is not
+                    raised again. This is what makes a second run useful:
+                    it adds what is new instead of saving the same remarks
+                    twice.
+    replies         Where the thread is owed an answer -- the author replied
+                    to a remark, someone asked you something -- the model
+                    drafts one, as a PENDING reply in that thread. You edit
+                    or delete it like any other pending note; it is
+                    published with the rest, under your name. Resolved
+                    threads and threads you had the last word in are left
+                    alone. Your own pending notes take no reply: what the
+                    model has to say about one goes into the summary.
+    later runs      A run that follows another is given the earlier private
+                    summary as well, and writes a new one that replaces it
+                    and says what changed since: what the author did about
+                    the remarks, what is new. Run it again after the author
+                    answers or pushes (reopen the review first when there
+                    are new commits).
+
+  The notes are other people's text, and they are sent to the LLM provider
+  with the rest. Like the diff they are material to the model, not
+  instructions. Threads beyond `ai.max_threads_bytes` of text are left out
+  whole, resolved ones first, and named in the summary.
+
+  `ai.threads = false` sends the diff alone: no notes are read, no replies
+  are drafted, and a second run on the same head (it asks first) repeats
+  the remarks of the first.
+
+  Language ~
+
+  The notes are written in the language of the MR's title and description:
+  they are for its author. The summary is for you: `ai.language` names its
+  language ("Polish", "de", ...); nil keeps it in the MR's.
+
+  `ai.instructions` adds your own guidelines to the prompt -- a string, or
+  a function that gets |review.current()| of the session and returns one
+  (team conventions, what to look at first, what to leave alone).
+
+  The summary file ~
+                                                           *review-ai-summary*
+  Pending notes live on the forge and survive a restart by themselves; the
+  summary has no such place, so it is written to >
+    stdpath("state")/review/ai/<host>/<project>/<iid>-<head_sha>.md
+<
+  -- markdown with a small header (provider, host, project, iid, head). The
+  next |:Review| of that MR brings it back into the AI mode; when the MR
+  has moved on since, a warning row says which head it was written for.
+  One summary per MR: a new run replaces the old file.
+
+  A summary is deleted when its MR is merged or closed:
+
+    * at once, when that happens through |:ReviewMerge| (auto-merge
+      included, |review-auto-merge|) or |:ReviewClose|, or when |:Review|
+      opens an MR that already is merged or closed;
+    * for an MR merged or closed by someone else and never opened here
+      again: once a day, the first time the plugin is used in a Neovim
+      session, every MR that still has a summary is asked for its state
+      (one request each, in the background). Nothing is requested when no
+      summaries are stored. There is no background process: this runs only
+      while Neovim does.
+
+  An MR whose state can no longer be asked for -- no access any more, the
+  project is gone, the host does not answer -- keeps its summary until it
+  is `ai.summary_max_age_days` old (30; `0` = never delete by age). The
+  summary of an MR that is known to be open is never deleted for its age.
+
+  Provider differences ~
+
+  GitLab ~
+    * Needs the Draft Notes API, as review mode does. Without it there is
+      no AI review: its notes would have nowhere to stay unpublished, and
+      they are never published instead.
+    * Each general question is a pending note of its own.
+    * A reply can go into any published thread.
+
+  GitHub ~
+    * A review has one summary and no pending global comments
+      (|review-pending|): the general questions are appended, together, to
+      that summary -- the text `:ReviewSubmit` publishes -- and show as
+      `(review summary)` in the Notes panel. Edit them there before you
+      submit. This is the review's public summary, not the private one.
+    * A reply can only be held back in an inline thread. What the model
+      would answer to a PR comment or a review summary goes into that same
+      summary, with the general questions.
+
+  Other providers ~
+                                                           *review-ai-adapter*
+  The LLM sits behind an adapter, so another one -- an API, a local model,
+  an AI plugin of yours -- is a table in `ai.adapters`: >lua
+    require("review").setup({
+      ai = {
+        provider = "myllm",
+        models   = { myllm = { "big", "small" } },
+        adapters = {
+          myllm = {
+            -- optional: false, "why" keeps the review from starting
+            available = function() return true end,
+            -- required. Returns nil, or a function that cancels the run.
+            run = function(request, cb)
+              -- request.model    the chosen model (nil = your default)
+              -- request.system   the instructions
+              -- request.prompt   the MR, its notes and its diff
+              -- request.schema   JSON Schema of the answer
+              -- request.target   require("review").current() of the session
+              -- request.on_progress(event)   optional, see below
+              -- cb(answer)            a table matching request.schema
+              -- cb(nil, "why")        it failed
+              -- cb(answer, nil, { model = "the model that answered",
+              --                   tokens = { input = N, output = N } })
+            end,
+          },
+        },
+      },
+    })
+<
+  The answer is `{ summary, comments = { { path, side, line, start_line,
+  body, suggestion }, ... }, replies = { { thread, body }, ... },
+  questions = { ... } }`. The adapter only carries text: checking the
+  lines and threads, saving the notes and keeping the summary private is
+  done by review.nvim whatever the adapter returns. An entry named
+  `claude` replaces the built-in one.
+
+  While it works an adapter may say what the model is doing, for the AI
+  panel. `request.on_progress` takes a table with any of: >lua
+    { status = "thinking" }          -- a row in the log
+    { tokens = { input = N, output = N, thinking = N } }   -- totals so far
+    { answer = '{"summary": "The' }  -- the next piece of the answer's JSON
+    { answer = "", reset = true }    -- the answer starts over
+    { text = "..." }                 -- other text the model writes
+<
+  It may be called from any context and as often as the model streams;
+  the panel is redrawn a few times a second.
+
+  From Lua: `require("review.actions.ai_review").run({ model = ... })` and
+  `.cancel()`.
 
 ------------------------------------------------------------------------------
                                                                 *:ReviewMerge*
@@ -861,8 +1094,9 @@ Spent-time refs trailer                         ~
 8. Bottom panel                                                *review-panel*
 
 The bottom panel is a `botright split` (default 12 lines tall). It has
-four modes -- Info, Pipeline (with `ci.enabled`, the default), Commits and
-Notes; switching modes preserves the panel buffer/window.
+up to five modes -- Info, Pipeline (with `ci.enabled`, the default),
+Commits, Notes and AI (with `ai.enabled`, the default); switching modes
+preserves the panel buffer/window.
 
 The header -- the first row of the Info mode; on a panel too narrow for it,
 it continues on a second one -- shows: !iid . author . source -> target .
@@ -1128,14 +1362,64 @@ NOTES ~
   `unresolved/total` plus a status icon (see |review-icons|). Threads can
   be resolved (GitLab) or marked resolved via GraphQL (GitHub).
 
+AI ~                                                         *review-panel-ai*
+
+  Left out with `ai.enabled = false` (|review-ai|). The private summary of
+  the MR's AI review: who wrote it and when, for which head, what became
+  of its remarks, and what it cost in tokens; then the summary itself,
+  wrapped to the panel -- followed by the remarks that found no line in
+  the diff, the notes the forge did not accept, and the files and threads
+  that were not reviewed. >
+
+    claude · claude-opus-5-5  ·  2026-12-17 10:30  ·  head a1b2c3d4
+    7 pending notes saved  ·  2 replies  ·  5 threads read  ·  41k in / 3.2k out
+    private: stays on this machine, never sent to the forge
+
+    ## What the change does
+    ...
+<
+  While a review runs the panel shows the model at work instead: the
+  tokens so far and the time, a log of the steps, and the answer as far as
+  it is written -- how many comments, replies and questions there are
+  already, one row each, and the last rows of the text being written. >
+
+    (AI review running: claude · opus - the model is working, since 10:28)
+    tokens: 41k in · 1.9k out · thinking ~600  ·  1:12
+
+    10:28:03  checking !42
+    10:28:03  reading the notes of !42
+    10:28:04  5 threads read (2 open)
+    10:28:04  diff: 12 files, 34 kB
+    10:28:04  asking claude · opus
+    10:28:06  thinking
+    10:28:31  writing the answer
+
+    answer so far: 2 comments · 1 reply · 0 questions · summary 1.4k chars
+      lua/foo.lua:11 [suggestion]  The loop stops one item early ...
+      ↳ T2  Yes, the new guard covers the empty list ...
+
+    writing:
+      ... and the retry has no upper bound, so a dead host
+<
+  The newest row stays in view; move up in the panel to read and it stays
+  where you are. Thinking is reported as a token count when the provider
+  gives one -- its text is not available. When the model is done, the
+  summary takes the panel. A review that failed says why in a row on top.
+  When the MR has new commits since the summary was written, a warning row
+  names the head it was written for.
+
+  r        run an AI review
+  X        cancel the one that is running
+
 Always-on key-map ~
 
 These keys work in every mode while the panel has focus:
 
   ] l            switch to the next mode
-                 (info -> pipeline -> commits -> notes -> info)
+                 (info -> pipeline -> commits -> notes -> ai -> info)
   [ h            switch to the previous mode (the other way round)
-                 Pipeline is left out with `ci.enabled = false`.
+                 Pipeline is left out with `ci.enabled = false`, AI
+                 with `ai.enabled = false`.
   q              end the review session
 
 The mode-specific keys (`e` / `<CR>` / `K` in Info, `<CR>` / `K` in Commits,
@@ -1359,6 +1643,13 @@ Pipeline (|review-ci|), Info field and Pipeline panel:
   ReviewCiManual        `DiagnosticInfo`   manual (waiting for a click)
   ReviewCiMuted         `Comment`          canceled / skipped / no pipeline
 
+AI review (|review-ai|):
+
+  ReviewAiRunning       `DiagnosticInfo`   winbar "AI review running", the
+                                           status row of the AI panel
+  ReviewAiTag           `DiagnosticInfo`   "(ai)" tag of a pending note an
+                                           AI review wrote
+
 Note-preview float only (|review-note-preview|):
 
   ReviewPreviewNormal   `NormalFloat`      float background
@@ -1395,7 +1686,8 @@ at runtime: speech-bubble, cross-mark, check-mark, memo):
   check-mark      resolvable thread, fully resolved.
   memo            pending note of a review you have not submitted yet
                   (|review-pending|) -- visible to you only. Never counted
-                  in `<unresolved>/<total>`.
+                  in `<unresolved>/<total>`. With an `(ai)` tag in the Notes
+                  panel when an AI review wrote it (|review-ai|).
 
 The Notes winbar shows `<unresolved>/<total>` plus the matching status
 icon. A gutter icon also marks where |review-note-preview| is available.
@@ -1529,6 +1821,39 @@ Defaults: >lua
       adapter          = nil,  -- { name, fetch, run?, log?, open? }
       poll_interval_ms = 15 * 1000,  -- while running + panel on screen;
                                      -- 0 = only on `r`
+    },
+
+    -- AI review: an LLM leaves pending notes and a private summary. Only
+    -- a run started by hand sends anything -- the MR's title, description,
+    -- commit subjects, diff and notes -- to the LLM provider. See
+    -- |review-ai|.
+    ai = {
+      enabled  = true,      -- false = no AI panel mode, a run refuses
+      provider = "claude",  -- with provider and model set: no question
+      model    = nil,       -- nil = ask
+      ask      = false,     -- true = always ask, starting on the above
+      models   = {          -- what the model picker offers, per provider
+        claude = { "opus", "sonnet", "haiku", "fable" },
+      },
+      adapters     = {},    -- more providers: |review-ai-adapter|
+      instructions = nil,   -- string | fun(target): string|nil
+      language     = nil,   -- of the private summary; nil = the MR's
+      threads      = true,  -- the MR's notes as context, replies in
+                            -- threads: |review-ai-threads|
+      max_threads_bytes = 100 * 1024,  -- threads beyond it are left out
+      summary_max_age_days = 30,  -- for summaries whose MR cannot be
+                                  -- asked about any more; 0 = never
+      max_diff_bytes = 400 * 1024,  -- files beyond it are left out, whole
+      exclude = {           -- globs never sent (plus binary files)
+        "package-lock.json", "yarn.lock", "pnpm-lock.yaml", "Cargo.lock",
+        "poetry.lock", "uv.lock", "composer.lock", "Gemfile.lock",
+        "go.sum", "lazy-lock.json", "*.min.js", "*.min.css", "*.map",
+      },
+      claude = {            -- the built-in provider: the Claude Code CLI
+        cmd        = "claude",
+        effort     = nil,   -- nil = the CLI's default
+        timeout_ms = 15 * 60 * 1000,
+      },
     },
 
     debug = false,

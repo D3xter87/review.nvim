@@ -41,6 +41,10 @@ local GROUPS = {
   ReviewCiRunning       = "DiagnosticWarn",
   ReviewCiManual        = "DiagnosticInfo",
   ReviewCiMuted         = "Comment",
+  -- AI review (|review-ai|): the "running" marker, and the "(ai)" tag on a
+  -- pending note one wrote.
+  ReviewAiRunning       = "DiagnosticInfo",
+  ReviewAiTag           = "DiagnosticInfo",
   -- Note-preview float (|review-note-preview|).
   ReviewPreviewNormal   = "NormalFloat",
   ReviewPreviewBorder   = "FloatBorder",
@@ -187,8 +191,15 @@ local function highlight_pending_tag(buf, row, line)
   if s then hl(buf, row, s - 1, s - 1 + #M.PENDING_TAG, "ReviewPending") end
 end
 
+-- Tag the Notes panel puts on a pending note an AI review wrote. It ends
+-- the header row, so only a match at the end counts.
+M.AI_TAG = "(ai)"
+
 local function highlight_thread_head(buf, row, line)
   highlight_pending_tag(buf, row, line)
+  if line:sub(-#M.AI_TAG) == M.AI_TAG then
+    hl(buf, row, #line - #M.AI_TAG, #line, "ReviewAiTag")
+  end
   -- Icon at start (one of 💬❌✅📝, multibyte). Find by exact prefix match.
   for icon, group in pairs(ICON_HL) do
     if line:sub(1, #icon) == icon then
@@ -227,6 +238,10 @@ function M.apply_notes(buf, lines, line_targets)
       -- to contain the word must not light up.
       if target.pending and line:find("↳", 1, true) then
         highlight_pending_tag(buf, row, line)
+        -- A reply an AI review drafted: the tag follows "(pending)".
+        local tagged = M.PENDING_TAG .. " " .. M.AI_TAG
+        local s = line:find(tagged, 1, true)
+        if s then hl(buf, row, s + #M.PENDING_TAG, s - 1 + #tagged, "ReviewAiTag") end
       end
     elseif line == "(no notes)" then
       hl(buf, row, 0, #line, "ReviewMuted")

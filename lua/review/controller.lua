@@ -126,8 +126,8 @@ function M.refresh_panel(tabnr)
     if bottom_panel.is_open() then bottom_panel.refresh() end
     return
   end
-  -- Its tab is not the current one: the panel is drawn again when the tab
-  -- is entered.
+  -- Its tab is not the current one (an AI review takes minutes): the panel
+  -- is drawn again when the tab is entered.
   local session = state_mod.get_for_tab(tabnr)
   if session and session.panel then session.panel.stale = true end
 end
@@ -303,13 +303,16 @@ end
 ---the active session; pass `tabnr` when triggering this from another tab (see
 ---M.get_ctx).
 ---@param tabnr integer|nil
-function M.refresh_discussions(tabnr)
+---@param on_done (fun(discussions: table[]))|nil  runs once the session holds
+---  the fresh list (not when the fetch fails)
+function M.refresh_discussions(tabnr, on_done)
   local ctx = M.get_ctx(tabnr)
   if not ctx then return end
   local session = state_mod.get_for_tab(ctx.tabnr)
   ctx.provider.fetch_mr_discussions(ctx.remote, ctx.mr.iid, function(discussions, err, review)
     if not discussions then
       notify((err or "failed to refresh discussions"), vim.log.levels.WARN)
+      if on_done then on_done(nil, err) end
       return
     end
     if session then
@@ -332,6 +335,7 @@ function M.refresh_discussions(tabnr)
     -- discussions so a resolve toggle done from inside it is visible right
     -- away (and it closes if its thread is gone).
     pcall(note_preview.refresh)
+    if on_done then on_done(discussions) end
   end)
 end
 
@@ -435,6 +439,12 @@ local function wire_panel_hooks()
   bottom_panel.hooks.on_review_discard = function()
     require("review.actions.review_discard").run()
   end
+  bottom_panel.hooks.on_ai_run = function()
+    require("review.actions.ai_review").run()
+  end
+  bottom_panel.hooks.on_ai_cancel = function()
+    require("review.actions.ai_review").cancel()
+  end
 end
 
 -- State tag shown in the picker. An opened-but-draft MR reads as "draft"
@@ -533,6 +543,11 @@ local function start_session(provider, remote, branch, full, initial_mode, opts)
       tabnr = tabnr,
     }
     starting[key] = nil
+
+    -- The summary an AI review left for this MR (|review-ai|), before the
+    -- panel is drawn: its AI mode shows it, its Notes mode marks the notes
+    -- that review wrote.
+    pcall(require("review.ai").attach, tabnr)
 
     readonly.apply()
     setup_visual_keymaps()
@@ -900,6 +915,8 @@ function M.close(tabnr, opts)
   pcall(highlights.clear)
   pcall(diffview_int.close)
   pcall(require("review.ci").stop, tabnr)
+  -- An AI review still reading this MR has no session to report to.
+  pcall(require("review.ai").stop, tabnr)
   state_mod.delete_for_tab(tabnr)
 
   ctx_by_tab[tabnr] = nil
@@ -922,5 +939,14 @@ function M.close(tabnr, opts)
     notify_util.event("session closed (!" .. tostring(closed_iid) .. ")")
   end)
 end
+
+-- Summaries of AI reviews are kept on disk until their MR is merged or
+-- closed. Whoever loads the plugin triggers the look, at most once a day, at
+-- which of them have outlived theirs -- an MR merged by someone else is
+-- noticed without being opened here again. Nothing happens (no request
+-- either) when there are no summaries. See review.ai.store.
+vim.schedule(function()
+  pcall(function() require("review.ai.store").sweep() end)
+end)
 
 return M

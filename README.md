@@ -22,6 +22,21 @@ with feature parity.
   browser too and survive a restart), editable and deletable. `:ReviewSubmit`
   publishes them all at once with an optional summary and a verdict
   (Comment / Approve / Request changes); `:ReviewDiscard` drops them.
+- **AI review** — `:ReviewGlados` has an LLM read the MR's diff and leave
+  its remarks as **pending notes**: line comments, one-click suggestions,
+  replies in existing threads and general questions that you edit, delete
+  and submit like your own — nothing is public before `:ReviewSubmit`.
+  Plus a **private summary** (what the change does, where the risks are,
+  where the conversation stands) in the panel's AI mode, kept on your
+  machine and never sent to the forge. It reads the MR's conversation too,
+  so it does not repeat what was said, and a later run picks up where the
+  last one stopped: what the author answered, what changed. While it
+  works, the AI panel shows what the model is doing — steps, tokens, the
+  answer as it is written. Every line the model names is checked against
+  the diff first. Built-in provider: the Claude Code
+  CLI on your own login, without tools; others plug in through
+  `ai.adapters`. Nothing is sent to the LLM until you run one — see
+  `:help review-ai`.
 - `:ReviewNotes` lists every comment / suggestion / review summary
   (GitHub merges issue + review comments + reviews into one stream).
   Resolve threads (`r` / `R`), reply (`a`), edit / delete, cursor-tracked
@@ -136,6 +151,10 @@ s                          " add a suggestion (input pre-filled with code)
 :ReviewSubmit              " verdict + optional summary, publishes them all
 :ReviewDiscard             " ...or throw the pending notes away
 
+" let an LLM draft the review (this is what sends the diff to the LLM)
+:ReviewGlados              " pending notes + a private summary in the AI panel
+:ReviewGlados sonnet       " ...with this model
+
 " actions on the active MR
 :ReviewApprove             " approve
 :ReviewMerge               " open merge dialog
@@ -163,7 +182,7 @@ tab.
   cmd = {
     "Review", "ReviewOpen",
     "ReviewApprove", "ReviewRevoke",
-    "ReviewStart", "ReviewSubmit", "ReviewDiscard",
+    "ReviewStart", "ReviewSubmit", "ReviewDiscard", "ReviewGlados",
     "ReviewInfo", "ReviewCommits", "ReviewNotes",
     "ReviewMerge", "ReviewCreate", "ReviewClose", "ReviewTime",
   },
@@ -176,6 +195,8 @@ Requirements:
 - Neovim 0.10+
 - system `curl` on PATH
 - a personal access token for the forge (see Authentication)
+- optional, for AI reviews: the [Claude Code](https://claude.com/claude-code)
+  CLI on PATH and signed in (or your own adapter)
 
 ## Authentication
 
@@ -293,6 +314,24 @@ require("review").setup({
     adapter = nil,  -- { name, fetch(target, cb), run?, log?, open? }
     poll_interval_ms = 15000,  -- while it runs and the panel is on screen
   },
+
+  -- AI review (:ReviewGlados): pending notes + a private summary. Only a
+  -- run started by hand sends anything (the MR's title, description,
+  -- commit subjects, diff and notes) to the LLM provider. See :help review-ai.
+  ai = {
+    enabled  = true,      -- false = no AI panel mode, a run refuses
+    provider = "claude",  -- provider and model both set: starts at once
+    model    = nil,       -- nil = pick from `models` each time
+    ask      = false,     -- true = always ask, starting on the above
+    models   = { claude = { "opus", "sonnet", "haiku", "fable" } },
+    adapters = {},        -- other LLMs: { name = { run = fun(request, cb) } }
+    instructions = nil,   -- your guidelines: string | fun(target): string
+    language     = nil,   -- of the private summary; the notes follow the MR
+    threads      = true,  -- the MR's notes (other people's too) as context:
+                          -- no repeats, replies drafted in threads, later
+                          -- runs continue; false = the diff alone
+    summary_max_age_days = 30,  -- for summaries whose MR can't be checked
+  },
 })
 ```
 
@@ -323,6 +362,7 @@ shortcuts for "open this MR with that panel up front":
 | `:ReviewStart`   | Start a pending review: comments, suggestions and replies are held back as pending notes. |
 | `:ReviewSubmit`  | Publish all pending notes at once: verdict (Comment / Approve / Request changes) + optional summary. |
 | `:ReviewDiscard` | Delete all pending notes without publishing anything.    |
+| `:ReviewGlados`  | AI review: an LLM's remarks as pending notes, plus a private summary in the AI panel. `:ReviewGlados <model>` picks the model. |
 | `:ReviewMerge`   | Open merge dialog (squash / delete src / close issue / auto-merge). |
 | `:ReviewRebase`  | Rebase `origin/<source>` onto `origin/<target>` + push back (worktree, local branches untouched); an open review of the MR reloads on the new head. |
 | `:ReviewWeb`     | Open MR/PR in the default browser (works for any state). |
@@ -350,8 +390,9 @@ through `:ReviewSubmit` while the pending review exists. Details:
 `:help review-pending`.
 
 Always-on panel keys (any mode): `]` next mode · `[` prev mode · `q` end
-review. Mode order: info → pipeline → commits → notes (wraps; pipeline only
-with `ci.enabled`).
+review. Mode order: info → pipeline → commits → notes → ai (wraps; pipeline
+and ai are left out with `ci.enabled` / `ai.enabled` = false). AI panel keys: `r` run
+an AI review · `X` cancel the running one.
 
 Notes use native vim folds (`za`/`zo`/`zc`/`zM`/`zR`). Default is "all
 collapsed"; cursor movement in the diffview windows auto-expands the
@@ -384,7 +425,8 @@ Icons in panel + gutter:
 - 💬 non-resolvable note (issue / review / global) — informational
 - ❌ resolvable thread, unresolved
 - ✅ resolvable thread, fully resolved
-- 📝 pending note of a review you have not submitted yet (only you see it)
+- 📝 pending note of a review you have not submitted yet (only you see it);
+  tagged `(ai)` in the Notes panel when an AI review wrote it
 
 ## Help
 

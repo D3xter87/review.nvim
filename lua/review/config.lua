@@ -141,13 +141,87 @@ local defaults = {
     poll_interval_ms = 15 * 1000,
   },
 
+  -- AI review of the MR/PR: an LLM reads the diff and leaves its remarks as
+  -- PENDING notes (line comments, suggestions, general questions) for you to
+  -- edit, delete and submit, plus a summary that stays on this machine. See
+  -- |review-ai|.
+  --
+  -- Nothing leaves the machine until a review is run by hand (:ReviewGlados
+  -- or `r` in the AI panel): only then are the MR's title, description,
+  -- commit subjects, diff and (`threads`) its notes sent to the LLM provider. `enabled = false`
+  -- takes the feature away -- no AI panel mode, and a run refuses.
+  ai = {
+    enabled = true,
+    -- Who reviews. With `provider` and `model` both set the review starts
+    -- without asking; a missing one is asked for, and `ask = true` always
+    -- asks, starting on these values.
+    provider = "claude",
+    model = nil,
+    ask = false,
+    -- What the model picker offers, per provider. The built-in "claude"
+    -- takes whatever `claude --model` takes: an alias or a full model name.
+    models = {
+      claude = { "opus", "sonnet", "haiku", "fable" },
+    },
+    -- More providers, or a replacement for the built-in one:
+    --   adapters = { myllm = { run = function(request, cb) ... end } }
+    -- See |review-ai-adapter|.
+    adapters = {},
+    -- Your own guidelines for the reviewer, added to the prompt: a string,
+    -- or fun(target): string|nil with target = require("review").current().
+    instructions = nil,
+    -- The MR's conversation as context: its threads (other people's notes
+    -- included) and your pending notes are sent along with the diff, so the
+    -- model does not repeat what was said, sees what was answered since an
+    -- earlier run, and can draft replies in the threads -- pending ones,
+    -- like everything else it writes. false = the diff alone, no replies.
+    threads = true,
+    -- Threads beyond this many bytes of text are left out (resolved ones
+    -- first) and named in the summary.
+    max_threads_bytes = 100 * 1024,
+    -- Language of the private summary ("Polish", "pl", ...). nil = the
+    -- language of the MR. The notes themselves are always written in the
+    -- language of the MR's title / description: they are for its author.
+    language = nil,
+    -- Summaries are kept in stdpath("state")/review/ai and deleted once
+    -- their MR is merged or closed. One whose MR can no longer be asked
+    -- about (no access, project gone) is deleted after this many days;
+    -- 0 = never.
+    summary_max_age_days = 30,
+    -- Files beyond this many bytes of diff are left out of the review and
+    -- named in the summary. Nothing is ever cut in the middle.
+    max_diff_bytes = 400 * 1024,
+    -- Files never sent (globs; one without a "/" matches the file name).
+    -- Binary files are left out as well.
+    exclude = {
+      "package-lock.json", "yarn.lock", "pnpm-lock.yaml", "Cargo.lock",
+      "poetry.lock", "uv.lock", "composer.lock", "Gemfile.lock", "go.sum",
+      "lazy-lock.json", "*.min.js", "*.min.css", "*.map",
+    },
+    -- The built-in provider: the Claude Code CLI, run headless and without
+    -- tools, on your own Claude Code login.
+    claude = {
+      cmd = "claude",
+      effort = nil,                -- nil = the CLI's default
+      timeout_ms = 15 * 60 * 1000,
+    },
+  },
+
   debug = false,
 }
 
 local options = vim.deepcopy(defaults)
 
 function M.setup(opts)
-  options = vim.tbl_deep_extend("force", vim.deepcopy(defaults), opts or {})
+  opts = opts or {}
+  options = vim.tbl_deep_extend("force", vim.deepcopy(defaults), opts)
+  -- Lists are values, not something to merge item by item (Neovim before
+  -- 0.11 did): what the user gave replaces the default whole.
+  local ai = type(opts.ai) == "table" and opts.ai or {}
+  if type(ai.exclude) == "table" then options.ai.exclude = vim.deepcopy(ai.exclude) end
+  for name, list in pairs(type(ai.models) == "table" and ai.models or {}) do
+    if type(list) == "table" then options.ai.models[name] = vim.deepcopy(list) end
+  end
 end
 
 function M.get()
