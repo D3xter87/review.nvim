@@ -27,7 +27,7 @@ local KEYS = {
   "provider", "host", "project", "scheme", "iid", "head_sha", "base_sha",
   "ai_provider", "model", "created", "notes_created", "suggestions", "replies_created",
   "notes_failed", "not_anchored", "threads_read", "tokens_in", "tokens_out",
-  "tokens_cached", "cost_usd", "note_ids",
+  "tokens_cached", "cost_usd", "prompt_bytes", "note_ids",
 }
 
 ---@class ReviewAiDoc

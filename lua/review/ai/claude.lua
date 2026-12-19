@@ -18,7 +18,8 @@
 --   carries the answer; the ones before it say what the model is doing, and
 --   are passed on as progress (`request.on_progress`).
 --
--- An adapter is { name, available?, run } -- see |review-ai-adapter|.
+-- An adapter is { name, available?, estimate?, run } -- see
+-- |review-ai-adapter|.
 
 local M = {}
 
@@ -46,6 +47,76 @@ function M.available()
   if vim.fn.executable(cmd) == 1 then return true end
   return false, string.format(
     "'%s' is not on PATH - install Claude Code and sign in (or set ai.claude.cmd)", cmd)
+end
+
+-- List prices in USD per million tokens, for the estimate before a run
+-- (platform.claude.com/docs/en/about-claude/pricing, read 2026-12-19). By
+-- the names `ai.models.claude` offers, each priced as the model the alias
+-- stands for at that date; `ai.claude.prices` corrects or adds to them.
+--   cache_write  writing the prompt to the 1-hour prompt cache
+--   cache_read   reading it back from there
+--   context      the model's context window, in tokens
+--   over         the prices of a prompt longer than `over.tokens`
+local PRICES = {
+  fable = { input = 8, cache_write = 16, cache_read = 0.20, output = 40, context = 1000000 },
+  opus = { input = 4, cache_write = 8, cache_read = 0.20, output = 20, context = 1000000 },
+  sonnet = { input = 2, cache_write = 4, cache_read = 0.10, output = 10, context = 1000000 },
+  haiku = {
+    input = 0.10, cache_write = 0.20, cache_read = 0.01, output = 0.50, context = 1000000,
+    over = { tokens = 100000, input = 0.50, cache_write = 1, cache_read = 0.05, output = 2.50 },
+  },
+}
+
+-- The CLI asks in two requests (the answer, then the turn that closes the
+-- run): the prompt is written to the prompt cache by the first and read
+-- from it by the second.
+local REQUESTS = 2
+
+---The prices of `model`: the entry of that name, else the longest name that
+---is part of it ("opus" for "claude-opus-..."). nil when there is none --
+---or no model: the CLI's own default is not known here. Exposed for tests.
+---@param model string|nil
+---@return table|nil
+function M._price(model)
+  if type(model) ~= "string" or model == "" then return nil end
+  model = model:lower()
+  -- An entry of the user's replaces the built-in one of its name.
+  local prices = {}
+  for name, price in pairs(PRICES) do prices[name] = price end
+  for name, price in pairs(type(cfg().prices) == "table" and cfg().prices or {}) do
+    if type(name) == "string" and name ~= "" then prices[name:lower()] = price end
+  end
+  local best, best_len = nil, 0
+  for name, price in pairs(prices) do
+    if type(price) == "table" and #name > best_len and model:find(name, 1, true) then
+      best, best_len = price, #name
+    end
+  end
+  return best
+end
+
+---What a run would take, before it is run (|review-ai-adapter|): the prompt
+---is paid as a write to the prompt cache and a read back from it, the
+---answer and the thinking as `ai.claude.estimate_output_tokens` of output.
+---At list prices -- on a subscription login nothing is billed per run.
+---@param info { model: string|nil, tokens: integer, bytes: integer }
+---@return { tokens: integer, output_tokens: integer|nil, cost_usd: number|nil, context_tokens: integer|nil }
+function M.estimate(info)
+  local tokens = tonumber(info.tokens) or 0
+  local price = M._price(info.model)
+  if not price then return { tokens = tokens } end
+  local over = type(price.over) == "table" and tonumber(price.over.tokens)
+      and tokens > tonumber(price.over.tokens) and price.over or {}
+  local function usd(key) return tonumber(over[key]) or tonumber(price[key]) end
+  local input, output = usd("input"), usd("output")
+  local out = { tokens = tokens, context_tokens = tonumber(price.context) }
+  if not input or not output then return out end
+  local write = usd("cache_write") or input * 2
+  local read = usd("cache_read") or input * 0.1
+  local written = math.max(0, tonumber(cfg().estimate_output_tokens) or 30000)
+  out.output_tokens = written
+  out.cost_usd = (tokens * write + tokens * read * (REQUESTS - 1) + written * output) / 1e6
+  return out
 end
 
 ---The command line for a request. Exposed for tests.

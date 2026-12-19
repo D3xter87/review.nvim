@@ -16,6 +16,10 @@
 -- The LLM sits behind an adapter (config `ai.adapters`, built-in: the Claude
 -- Code CLI, review.ai.claude), so the feature depends on no AI plugin.
 --
+-- Which files are read is the caller's to say (`M.start`'s `opts`): the
+-- command asks in the file picker first (review.actions.ai_review,
+-- review.ui.file_select). Left alone, a run reads what fits the limits.
+--
 -- What this module guarantees, whatever the model answers:
 --   * Nothing is published. Notes and replies are created through
 --     `create_pending` only; a forge that cannot hold notes back gets no AI
@@ -89,6 +93,7 @@ end
 ---@field doc ReviewAiDoc|nil      the summary shown in the AI panel
 ---@field note_ids table<any, boolean>  pending notes an AI review created
 ---@field err string|nil           why the last run failed
+---@field selection { head_sha: string, selected: table<string, boolean> }|nil  the files ticked in the picker the last time, for the head they were ticked on
 
 ---@param session table
 ---@return ReviewAiState
@@ -236,43 +241,111 @@ local function document_body(summary, unanchored, failed, skipped, omitted_threa
   return table.concat(out, "\n")
 end
 
----Starts an AI review of the session's MR with the chosen provider and
----model. Everything after this is asynchronous; the outcome is a
----notification, new pending notes and the AI panel.
+---The summary of the run before this one, for the model to continue from.
+---@param st ReviewAiState
+---@param head string|nil  the head the next run reads
+local function previous_of(st, head)
+  return st.doc and {
+    body = st.doc.body,
+    head_sha = st.doc.meta.head_sha,
+    created = st.doc.meta.created,
+    same_head = st.doc.meta.head_sha == head,
+  } or nil
+end
+
+---What review.ai.prompt.build is given for the session's MR. `parts.diff`
+---and `parts.threads` are the caller's; `mr` and `previous` default to the
+---session's (`previous = false`: there is none).
 ---@param ctx table  ReviewCtx of a session
----@param choice { provider: string, model: string|nil }
-function M.start(ctx, choice)
-  local tabnr = ctx.tabnr
-  local session = tabnr and state_mod.get_for_tab(tabnr)
-  if not session then return notify_util.warn("no review session") end
+---@param session table
+---@param parts { diff: table, threads: table|nil, mr: table|nil, previous: table|false|nil }
+---@return ReviewAiPromptInput
+function M.prompt_input(ctx, session, parts)
+  local cfg = M.cfg()
+  local mr = parts.mr or ctx.mr
+  local previous = parts.previous
+  if previous == nil then previous = previous_of(ai_state(session), mr.head_sha) end
+  return {
+    mr = mr,
+    commits = session.commits,
+    diff = parts.diff,
+    language = cfg.language,
+    instructions = cfg.instructions,
+    target = require("review.ci").target(ctx.tabnr),
+    threads = parts.threads,
+    previous = previous or nil,
+  }
+end
+
+---Why an AI review of the session's MR cannot start, as far as that is
+---known without asking anybody: nil when nothing stands in its way.
+---`choice.provider` may be missing while the provider is not chosen yet.
+---@param ctx table  ReviewCtx of a session
+---@param choice { provider: string|nil }|nil
+---@return string|nil why, boolean|nil warning  a warning, not an error
+function M.refusal(ctx, choice)
+  local session = ctx.tabnr and state_mod.get_for_tab(ctx.tabnr)
+  if not session then return "no review session", true end
   if not M.enabled() then
-    return notify_util.warn("AI review is switched off (ai.enabled = false, see :h review-ai)")
+    return "AI review is switched off (ai.enabled = false, see :h review-ai)", true
   end
   local mr = ctx.mr
   local label = "!" .. tostring(mr.iid)
   if mr.state ~= "opened" then
-    return notify_util.warn(string.format("%s is %s: there is no review to add notes to", label, tostring(mr.state)))
+    return string.format("%s is %s: there is no review to add notes to", label, tostring(mr.state)), true
   end
-  local review_mode = require("review.review_mode")
-  if not review_mode.is_supported(ctx) then
-    return notify_util.warn("pending reviews are not available on this server, so an AI review has nowhere to keep its notes unpublished")
+  if not require("review.review_mode").is_supported(ctx) then
+    return "pending reviews are not available on this server, so an AI review has nowhere to keep its notes unpublished", true
   end
-  local st = ai_state(session)
-  if st.running then
-    return notify_util.warn("an AI review of " .. label .. " is already running")
+  if ai_state(session).running then
+    return "an AI review of " .. label .. " is already running", true
   end
-  local adapter, adapter_err = M.adapter(choice.provider)
-  if not adapter then return notify_util.err(adapter_err) end
-  if type(adapter.available) == "function" then
-    local ok, usable, why = pcall(adapter.available)
-    if not ok then return notify_util.err("ai adapter: " .. tostring(usable)) end
-    if not usable then return notify_util.err(why or (choice.provider .. " is not available")) end
+  if choice and choice.provider then
+    local adapter, adapter_err = M.adapter(choice.provider)
+    if not adapter then return adapter_err end
+    if type(adapter.available) == "function" then
+      local ok, usable, why = pcall(adapter.available)
+      if not ok then return "ai adapter: " .. tostring(usable) end
+      if not usable then return why or (choice.provider .. " is not available") end
+    end
   end
   if not session.repo then
-    return notify_util.err("the review has no local repository to read the diff from")
+    return "the review has no local repository to read the diff from"
   end
+  return nil
+end
+
+---Starts an AI review of the session's MR with the chosen provider and
+---model. Everything after this is asynchronous; the outcome is a
+---notification, new pending notes and the AI panel.
+---
+---`opts.selected` names the files to read (paths of the diff, ticked in the
+---file picker): the others are left out as "not selected". Without it the
+---run reads every text file `ai.exclude` does not name, as far as they fit
+---`ai.max_diff_bytes`. `opts.ignore_limits` lifts that limit,
+---`ai.max_threads_bytes` and `ai.max_cost_usd` for this run.
+---`opts.checked`: the caller has compared the run with the limits already
+---(the picker was confirmed, or the diff was found to fit) -- otherwise a
+---run whose estimated cost is over `ai.max_cost_usd` refuses.
+---@param ctx table  ReviewCtx of a session
+---@param choice { provider: string, model: string|nil }
+---@param opts { selected: table<string, boolean>|nil, ignore_limits: boolean|nil, checked: boolean|nil }|nil
+function M.start(ctx, choice, opts)
+  opts = opts or {}
+  local tabnr = ctx.tabnr
+  local why, warning = M.refusal(ctx, { provider = choice.provider or "" })
+  if why then
+    if warning then return notify_util.warn(why) end
+    return notify_util.err(why)
+  end
+  local session = state_mod.get_for_tab(tabnr)
+  local mr = ctx.mr
+  local label = "!" .. tostring(mr.iid)
+  local st = ai_state(session)
+  local adapter = M.adapter(choice.provider)
 
   local cfg = M.cfg()
+  local ignore_limits = opts.ignore_limits == true
   local provider, remote = ctx.provider, ctx.remote
   local base, head = mr.base_sha, mr.head_sha
   local run = {
@@ -280,12 +353,7 @@ function M.start(ctx, choice)
     live = { log = { { at = os.time(), text = "checking " .. label } }, answer = "", text = "", tokens = {} },
   }
   -- The summary of the run before this one, for the model to continue from.
-  local previous = st.doc and {
-    body = st.doc.body,
-    head_sha = st.doc.meta.head_sha,
-    created = st.doc.meta.created,
-    same_head = st.doc.meta.head_sha == head,
-  } or nil
+  local previous = previous_of(st, head)
   st.running = run
   st.err = nil
   redraw(tabnr)
@@ -477,6 +545,8 @@ function M.start(ctx, choice)
           tokens_cached = info and info.tokens and tonumber(info.tokens.cached)
             and tostring(info.tokens.cached) or nil,
           cost_usd = info and tonumber(info.cost_usd) and string.format("%.2f", info.cost_usd) or nil,
+          -- What was sent, to hold against the estimate made before the run.
+          prompt_bytes = run.prompt_bytes and tostring(run.prompt_bytes) or nil,
         },
         body = document_body(result.summary, unanchored, failed, skipped, omitted),
       }
@@ -585,24 +655,35 @@ function M.start(ctx, choice)
     if not current() then return end
     if cancelled() then return end
     if #diff.files == 0 then
-      return fail(string.format("nothing to review in %s: %s left out (ai.exclude, binary or too large)",
+      return fail(string.format("nothing to review in %s: %s left out (not selected, ai.exclude, binary or too large)",
         label, plural(#diff.skipped, "changed file")), vim.log.levels.WARN)
     end
     run.skipped = diff.skipped
-    local request, perr = require("review.ai.prompt").build({
+    local request, perr = require("review.ai.prompt").build(M.prompt_input(ctx, session, {
       mr = mr,
-      commits = session.commits,
       diff = diff,
-      language = cfg.language,
-      instructions = cfg.instructions,
-      target = require("review.ci").target(tabnr),
       threads = seen.threads,
-      previous = previous,
-    })
+      previous = previous or false,
+    }))
     if not request then return fail(perr or "could not build the prompt") end
     request.model = run.model
     request.target = require("review.ci").target(tabnr)
     request.on_progress = progress
+
+    local encoded, schema = pcall(vim.json.encode, request.schema)
+    run.prompt_bytes = #request.system + #request.prompt + (encoded and #schema or 0)
+    -- A run nobody compared with the limits (no file picker): the diff was
+    -- cut to its limit above; the cost has no file to drop, so it refuses.
+    local cost_limit = tonumber(cfg.max_cost_usd)
+    if not opts.checked and not ignore_limits and cost_limit and cost_limit > 0 then
+      local estimate = require("review.ai.estimate").of({ provider = run.provider, model = run.model }, run.prompt_bytes)
+      if estimate.cost_usd and estimate.cost_usd > cost_limit then
+        return fail(string.format(
+          "AI review of %s not started: its estimated cost (about $%.2f) is over ai.max_cost_usd ($%.2f) - choose the files with R in the AI panel, or raise the limit",
+          label, estimate.cost_usd, cost_limit), vim.log.levels.WARN)
+      end
+    end
+    if ignore_limits then log("the limits are ignored for this run") end
 
     log(string.format("diff: %s, %.0f kB%s", plural(#diff.files, "file"), diff.bytes / 1024,
       #diff.skipped > 0 and (", " .. plural(#diff.skipped, "file") .. " left out") or ""))
@@ -646,7 +727,8 @@ function M.start(ctx, choice)
       phase("diffing", "reading the diff")
       require("review.ai.diff").collect(session.repo, base, head, {
         exclude = cfg.exclude,
-        max_bytes = cfg.max_diff_bytes,
+        max_bytes = (not ignore_limits) and cfg.max_diff_bytes or nil,
+        selected = opts.selected,
       }, function(diff, derr)
         if not current() then return end
         if not diff then return fail("AI review: " .. tostring(derr)) end
@@ -676,7 +758,7 @@ function M.start(ctx, choice)
           author = mr.author_name,
           me = me,
           ai_note_ids = st.note_ids,
-          max_bytes = cfg.max_threads_bytes,
+          max_bytes = (not ignore_limits) and cfg.max_threads_bytes or nil,
         })
         log(string.format("%s read (%d open)%s", plural(threads.shown, "thread"), threads.open,
           #threads.omitted > 0 and (", " .. #threads.omitted .. " left out: too much text") or ""))

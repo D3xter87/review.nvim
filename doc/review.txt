@@ -349,11 +349,11 @@ Dialog keys ~
 ------------------------------------------------------------------------------
                                                                    *review-ai*
                                                                *:ReviewGlados*
-:ReviewGlados [{model}]                         ~
+:ReviewGlados[!] [{model}] [{branch}|!{iid}]    ~
 
-  An AI review of the session's MR/PR. An LLM reads the MR's title,
-  description, commits and diff, and the conversation the MR already has,
-  and what it has to say becomes two things:
+  An AI review of an MR/PR. An LLM reads the MR's title, description,
+  commits and diff, and the conversation the MR already has, and what it
+  has to say becomes two things:
 
     pending notes     line comments, suggestions (code the author can apply
                       with one click), replies in existing threads and
@@ -368,23 +368,38 @@ Dialog keys ~
                       this machine, and never sent to the forge -- nor put
                       into the `:ReviewSubmit` prompt.
 
-  Nothing is sent anywhere until you run one: `:ReviewGlados`, or `r` in
-  the AI panel, is what sends the MR's title, description, commit subjects,
-  diff and notes (other people's included, see "The conversation" below)
-  to the LLM provider -- opening a review, or the AI panel, does not. To
-  take the feature away altogether (no AI panel mode, and a run refuses): >lua
+  Which MR: without a target, the session of the current tab, else the
+  session reviewing the checked-out branch; when there is neither, the MR
+  of the checked-out branch is opened first, as |:Review| does. A target
+  (`:ReviewGlados !319`, `:ReviewGlados feature/foo`) brings up the session
+  of that MR, or opens one: a review needs a session -- the repository to
+  read the diff from, the pending notes, the AI panel. `{model}` and the
+  target go in either order; a word that is not on `ai.models[provider]`
+  and names a branch is the branch.
+
+  Nothing is sent anywhere until you run one and confirm its file picker
+  (see "Which files" below): `:ReviewGlados`, or `r` / `R` in the AI panel,
+  is what sends the MR's title, description, commit subjects, diff and
+  notes (other people's included, see "The conversation" below) to the LLM
+  provider -- opening a review, or the AI panel, does not, and neither
+  does the picker: what it shows is worked out on this machine. To take
+  the feature away altogether (no AI panel mode, and a run refuses): >lua
     require("review").setup({ ai = { enabled = false } })
 <
   Who reviews ~
 
-  `ai.provider` and `ai.model` in |review-config|. With both set the review
-  starts without a question; a missing one is asked for in a picker
-  (`<Space>` selects, `<CR>` takes it -- |review-dialog-keys|), and
-  `ai.ask = true` always asks, with the picker starting on the configured
-  values. The models offered come from `ai.models[provider]`; a provider
-  without such a list runs on its own default model. A provider is only
-  asked for when there is more than one. `:ReviewGlados sonnet` names the
-  model on the spot.
+  `ai.provider` and `ai.model` in |review-config|. The file picker shows
+  both in its Model row and changes them there for the one run, so with
+  the picker on its way nothing else asks: it starts on the configured
+  provider and model (no model configured: the provider's own default).
+  A run without the picker -- `:ReviewGlados!`, `r` on a diff that fits --
+  starts without a question when both are set; a missing one is asked for
+  in a picker of its own (`<Space>` selects, `<CR>` takes it --
+  |review-dialog-keys|), and `ai.ask = true` always asks, starting on the
+  configured values. The models offered come from `ai.models[provider]`; a
+  provider without such a list runs on its own default model. A provider
+  is only asked for when there is more than one. `:ReviewGlados sonnet`
+  names the model on the spot.
 
   The built-in provider is `claude`: the Claude Code CLI (`claude` on PATH,
   signed in), run headless on your own login -- no API key. It gets no
@@ -396,28 +411,128 @@ Dialog keys ~
   advisor model, may still be consulted by the model; it shows in the log
   as "consulting ...".)
 
+  Which files ~
+                                                            *review-ai-select*
+  Before anything is sent, a file picker shows what the review would read
+  and what that takes: >
+
+     Model     claude · opus
+     Selected  12 of 40 files · 310 kB of 400 kB
+     Estimate  ≈ 112k input tokens · ≈ $1.70 of $3.00 at list price
+     State     FITS (90 kB and $1.30 to spare)
+
+     [ ] Ignore the limits for this review
+
+     [-] lua/review/                    182 kB
+       [x] ai/diff.lua                   12 kB
+       [ ] ui/bottom_panel.lua           96 kB
+     [ ] package-lock.json              640 kB  (ai.exclude)
+      ·  assets/logo.png                        (binary)
+
+       ▶ Run AI review
+<
+  The tree is the MR's diff (`base...head`, what the diff view shows):
+  every changed file with the size of its part of the diff, every
+  directory with the sum of its files. Tick the files the review is to
+  read -- to keep a large MR within the limits, or to point the model at
+  the part that matters.
+
+    [x] / [ ]   a file: read or not. On a directory: [x] every file in it
+                is ticked, [-] some are, [ ] none is. <Space> on a
+                directory ticks all of its files, or unticks them when all
+                were ticked.
+    (ai.exclude)  a file `ai.exclude` names (lock files and the like):
+                shown muted and unticked. It can be ticked by hand, for
+                this run; ticking its directory, or `a`, leaves it alone.
+    (binary), (mode only)   nothing to send: no box.
+
+  The rows on top follow every tick:
+
+    Model     who reviews. <CR> on it chooses another model -- and, with
+              more than one provider, another provider -- for this run;
+              the estimate follows.
+    Selected  files ticked, and the size of their diff against
+              `ai.max_diff_bytes`.
+    Estimate  input tokens of the whole request -- the ticked diff plus
+              what goes with it: the instructions, the MR's text, its
+              conversation, the earlier summary -- and what the run would
+              cost at list prices, against `ai.max_cost_usd`. Both are
+              estimates: tokens are the bytes divided by
+              `ai.bytes_per_token` (only the provider counts tokens), and
+              the cost adds an assumed answer to the input. It comes from
+              the provider's adapter (|review-ai-adapter|); for a model
+              without a price it says so, and the cost limit is not
+              checked. With the Claude Code CLI on a subscription login
+              nothing is billed per run -- the figure is what the run
+              would cost by the token.
+    State     FITS, with what is left of each limit, or by how much the
+              selection is OVER THE LIMIT (size) or OVER THE COST LIMIT.
+              The window's title says the same in a word.
+
+  A selection that is over a limit cannot be run: untick files, choose a
+  cheaper model, or tick "Ignore the limits for this review". That lifts
+  `ai.max_diff_bytes`, `ai.max_cost_usd` and `ai.max_threads_bytes` for
+  this one run -- the configuration stays as it is, and the next run asks
+  again. (A request larger than the model can read at once is still
+  refused by the provider; the picker warns when the estimate says so.)
+
+    <Space>            tick / untick the file, the directory, the option
+    <CR> / e           the same on a box; on Model: choose another
+    <CR>               on `▶ Run AI review`: start the review
+    a                  tick every file / untick them all
+    <Tab>              fold / unfold the directory
+    <Esc> / <C-c> / q  cancel -- nothing is sent
+
+  The files left unticked are not shown to the model. It is told which
+  they are -- so it can say when a remark would need a look at one instead
+  of guessing -- and the summary lists them under "Files not reviewed" as
+  "not selected" (a directory with none of its files ticked in one row).
+
+  What is ticked is remembered for the MR until it gets new commits or the
+  session ends, so the next picker starts there. It is only the picker's
+  starting point: a run that starts without the picker reads the whole
+  diff.
+
+  When the picker comes up:
+
+    `:ReviewGlados`    always -- or as `ai.select` says: "always" (the
+                       default), "over_limit", "never".
+    `:ReviewGlados!`   never. Files that no longer fit `ai.max_diff_bytes`
+                       are left out, whole, and named in the summary; a
+                       run whose estimated cost is over `ai.max_cost_usd`
+                       refuses and says so.
+    `R` (AI panel)     always.
+    `r` (AI panel)     only when the diff does not fit `ai.max_diff_bytes`
+                       and `ai.max_cost_usd`. One that fits starts at
+                       once, on the whole diff.
+
+  The picker's buffer has the filetype `review-files`.
+
   What happens ~
 
-  1. The MR is checked: it must be open, and the session must be on its
+  1. The file picker, when it is due (see above). What comes before its
+     `▶ Run AI review` is local: `git diff` and arithmetic.
+  2. The MR is checked: it must be open, and the session must be on its
      current head. If commits were pushed since the review was opened,
      reopen it first -- the notes would be anchored to lines that moved.
-  2. The MR's notes are fetched from the forge as they are at that
+  3. The MR's notes are fetched from the forge as they are at that
      moment (with `ai.threads`, the default) -- see "The conversation".
-  3. The diff is read (`base...head`, what the diff view shows). Files
-     matching `ai.exclude` (lock files and the like) and binary files are
-     left out; so are files that no longer fit `ai.max_diff_bytes`. A file
-     is in whole or not at all -- nothing is cut in the middle -- and every
-     file left out is named in the summary.
-  4. The model works. This takes a while; the winbar shows
+  4. The diff is read (`base...head`): the files ticked in the picker.
+     Without the picker: every file but the ones matching `ai.exclude`
+     (lock files and the like) and binary files, as far as they fit
+     `ai.max_diff_bytes`. A file is in whole or not at all -- nothing is
+     cut in the middle -- and every file left out is named in the summary
+     with the reason.
+  5. The model works. This takes a while; the winbar shows
      `AI review running` in every panel mode, the AI mode shows what the
      model is doing (|review-panel-ai|), and `X` there cancels it. The
      session stays usable meanwhile.
-  5. Every line the model names is checked against the diff. A remark whose
+  6. Every line the model names is checked against the diff. A remark whose
      line is not part of it is not sent anywhere: it is kept in the summary
      under "Remarks without a line". A suggestion has to replace new-side
      lines inside one hunk, like the ones `s` writes. A reply has to name
      a thread the model was shown.
-  6. The notes and replies are saved as pending ones, one after another,
+  7. The notes and replies are saved as pending ones, one after another,
      and review mode switches on (a notification says so). The ones the
      forge refuses are kept in the summary too, with its reason.
 
@@ -536,6 +651,18 @@ Dialog keys ~
           myllm = {
             -- optional: false, "why" keeps the review from starting
             available = function() return true end,
+            -- optional: what a run would take, for the file picker and
+            -- `ai.max_cost_usd` (|review-ai-select|). Nothing is sent.
+            estimate = function(info)
+              -- info.model    the chosen model (nil = your default)
+              -- info.tokens   estimated input tokens of the request
+              -- info.bytes    its size
+              return {
+                cost_usd       = 1.23,    -- the run, answer included
+                context_tokens = 200000,  -- what the model reads at once
+                tokens         = nil,     -- a better count than info.tokens
+              }                           -- every field is optional
+            end,
             -- required. Returns nil, or a function that cancels the run.
             run = function(request, cb)
               -- request.model    the chosen model (nil = your default)
@@ -574,9 +701,36 @@ Dialog keys ~
   It may be called from any context and as often as the model streams;
   the panel is redrawn a few times a second.
 
-  From Lua: `require("review.actions.ai_review").run({ model = ... })` and
-  `.cancel()`.
+  The cost estimate of the built-in `claude` provider: the request's
+  tokens at the model's list price for writing the prompt cache and reading
+  it once (how the CLI sends a prompt), plus an assumed answer of
+  `ai.claude.estimate_output_tokens` (30000; thinking counts as output),
+  whatever the answer turns out to be. The prices are built in
+  for `fable`, `opus`, `sonnet` and `haiku` -- matched as a part of the
+  model's name -- and `ai.claude.prices` adds to them or replaces them, in
+  USD per million tokens: >lua
+    ai = { claude = { prices = {
+      opus = { input = 4, output = 20 },   -- cache_write = 2 x input and
+                                           -- cache_read = 0.1 x input
+                                           -- unless given
+      ["my-model"] = { input = 1, cache_write = 2, cache_read = 0.1,
+                       output = 5, context = 200000 },
+    } } }
+<
+  List prices change; the built-in ones are those of the day they were
+  written down, and what a finished run reports (|review-panel-ai|) is the
+  provider's own figure.
 
+  From Lua: >lua
+    require("review.actions.ai_review").run({
+      model    = "sonnet",        -- and/or provider = "..."
+      select   = "over_limit",    -- "always" | "over_limit" | "never";
+                                  -- default: `ai.select`
+      target   = { iid = 319 },   -- or { branch = "..." }; default: the
+                                  -- session at hand
+    })
+    require("review.actions.ai_review").cancel()
+<
 ------------------------------------------------------------------------------
                                                                 *:ReviewMerge*
 :ReviewMerge [{branch}|!{iid}]                  ~
@@ -1381,12 +1535,14 @@ AI ~                                                         *review-panel-ai*
   from the provider's prompt cache, at a fraction of the price. The price
   is the one the provider reports for the run at list prices; with the
   Claude Code CLI on a subscription login nothing is billed per run, the
-  run counts against the plan's usage. >
+  run counts against the plan's usage. "kB sent" is the size of the
+  request -- the number the file picker's estimate starts from
+  (|review-ai-select|), next to what the run really took. >
 
     claude · claude-opus-5-5  ·  2026-12-17 10:30  ·  head a1b2c3d4
     7 pending notes saved  ·  3 with a suggestion  ·  2 replies
     5 threads read  ·  41k in (20k cached) / 3.2k out tokens
-    $0.42 at list price
+    $0.42 at list price  ·  118 kB sent
     private: stays on this machine, never sent to the forge
 
     ## What the change does
@@ -1422,7 +1578,10 @@ AI ~                                                         *review-panel-ai*
   When the MR has new commits since the summary was written, a warning row
   names the head it was written for.
 
-  r        run an AI review
+  r        run an AI review: at once when the diff fits the limits,
+           through the file picker when it does not (|review-ai-select|)
+  R        run one through the file picker: choose the files, see the
+           estimate, change the model
   X        cancel the one that is running
 
   The summary is a markdown document and has a buffer of its own, with the
@@ -1875,8 +2034,14 @@ Defaults: >lua
     ai = {
       enabled  = true,      -- false = no AI panel mode, a run refuses
       provider = "claude",  -- with provider and model set: no question
-      model    = nil,       -- nil = ask
+      model    = nil,       -- nil = ask (the file picker: the provider's
+                            -- default, changed in its Model row)
       ask      = false,     -- true = always ask, starting on the above
+      select   = "always",  -- the file picker of :ReviewGlados
+                            -- (|review-ai-select|): "always" |
+                            -- "over_limit" (only for a diff that does not
+                            -- fit the limits) | "never". `r` in the AI
+                            -- panel is "over_limit", `R` "always".
       models   = {          -- what the model picker offers, per provider
         claude = { "opus", "sonnet", "haiku", "fable" },
       },
@@ -1888,8 +2053,16 @@ Defaults: >lua
       max_threads_bytes = 100 * 1024,  -- threads beyond it are left out
       summary_max_age_days = 30,  -- for summaries whose MR cannot be
                                   -- asked about any more; 0 = never
-      max_diff_bytes = 400 * 1024,  -- files beyond it are left out, whole
-      exclude = {           -- globs never sent (plus binary files)
+      max_diff_bytes = 400 * 1024,  -- of the diff sent; 0 = no limit.
+                            -- Over it the file picker does not run;
+                            -- without the picker files beyond it are
+                            -- left out, whole
+      max_cost_usd = 3,     -- of a run's estimated cost at list prices
+                            -- (input + an assumed answer); 0 = no limit.
+                            -- Not checked for a model without a price
+      bytes_per_token = 3,  -- for the estimate of tokens
+      exclude = {           -- globs left out unless ticked in the file
+                            -- picker (binary files are never sent)
         "package-lock.json", "yarn.lock", "pnpm-lock.yaml", "Cargo.lock",
         "poetry.lock", "uv.lock", "composer.lock", "Gemfile.lock",
         "go.sum", "lazy-lock.json", "*.min.js", "*.min.css", "*.map",
@@ -1898,6 +2071,11 @@ Defaults: >lua
         cmd        = "claude",
         effort     = nil,   -- nil = the CLI's default
         timeout_ms = 15 * 60 * 1000,
+        prices     = {},    -- USD per million tokens, by model name or a
+                            -- part of it; added to the built-in list
+                            -- prices: |review-ai-adapter|
+        estimate_output_tokens = 30000,  -- the answer a cost estimate
+                                         -- assumes (thinking included)
       },
     },
 

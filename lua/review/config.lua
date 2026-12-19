@@ -146,10 +146,12 @@ local defaults = {
   -- edit, delete and submit, plus a summary that stays on this machine. See
   -- |review-ai|.
   --
-  -- Nothing leaves the machine until a review is run by hand (:ReviewGlados
-  -- or `r` in the AI panel): only then are the MR's title, description,
-  -- commit subjects, diff and (`threads`) its notes sent to the LLM provider. `enabled = false`
-  -- takes the feature away -- no AI panel mode, and a run refuses.
+  -- Nothing leaves the machine until a review is run by hand (:ReviewGlados,
+  -- or `r` / `R` in the AI panel) -- and, where the file picker comes up
+  -- first (`select`), until it is confirmed: only then are the MR's title,
+  -- description, commit subjects, diff and (`threads`) its notes sent to the
+  -- LLM provider. `enabled = false` takes the feature away -- no AI panel
+  -- mode, and a run refuses.
   ai = {
     enabled = true,
     -- Who reviews. With `provider` and `model` both set the review starts
@@ -188,9 +190,28 @@ local defaults = {
     -- about (no access, project gone) is deleted after this many days;
     -- 0 = never.
     summary_max_age_days = 30,
-    -- Files beyond this many bytes of diff are left out of the review and
-    -- named in the summary. Nothing is ever cut in the middle.
+    -- The file picker (|review-ai-select|): a tree of the changed files to
+    -- tick the ones to review, with the size, the estimated tokens and the
+    -- estimated cost of what is ticked. When a run started with
+    -- :ReviewGlados (or ai_review.run() from Lua) shows it first:
+    --   "always"      every time
+    --   "over_limit"  only when the diff does not fit the limits below
+    --   "never"       not at all: files beyond `max_diff_bytes` are left
+    --                 out, a run over `max_cost_usd` refuses
+    -- The AI panel's keys do not ask: `r` is "over_limit", `R` "always".
+    select = "always",
+    -- The limits a review has to fit, unless the picker's "Ignore the
+    -- limits" is ticked for that one run.
+    -- The diff sent, in bytes. Without the picker, files beyond it are left
+    -- out of the review and named in the summary. Nothing is ever cut in
+    -- the middle. 0 = no limit.
     max_diff_bytes = 400 * 1024,
+    -- The estimated cost of a run in USD, at list prices -- known when the
+    -- provider can price the model (the built-in one: `claude.prices`), not
+    -- checked otherwise. 0 = no limit.
+    max_cost_usd = 3,
+    -- Bytes of prompt to a token, for the estimate before a run.
+    bytes_per_token = 3,
     -- Files never sent (globs; one without a "/" matches the file name).
     -- Binary files are left out as well.
     exclude = {
@@ -204,6 +225,16 @@ local defaults = {
       cmd = "claude",
       effort = nil,                -- nil = the CLI's default
       timeout_ms = 15 * 60 * 1000,
+      -- For the cost estimate before a run: USD per million tokens, by
+      -- model -- a name `claude --model` takes, or a part of one ("opus"
+      -- prices "claude-opus-..." too; the longest match wins):
+      --   prices = { opus = { input = 4, output = 20, cache_read = 0.2 } }
+      -- Added to the built-in list prices of the default models (see
+      -- review.ai.claude), an entry replacing the built-in one of its name.
+      prices = {},
+      -- What a run is assumed to write: the answer and the thinking before
+      -- it, in tokens. The estimate adds them at the output price.
+      estimate_output_tokens = 30000,
     },
   },
 

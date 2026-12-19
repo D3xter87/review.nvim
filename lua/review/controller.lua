@@ -439,8 +439,13 @@ local function wire_panel_hooks()
   bottom_panel.hooks.on_review_discard = function()
     require("review.actions.review_discard").run()
   end
+  -- `r`: a diff that fits the limits is reviewed at once, one that does
+  -- not brings up the file picker. `R`: the picker, whatever the diff.
   bottom_panel.hooks.on_ai_run = function()
-    require("review.actions.ai_review").run()
+    require("review.actions.ai_review").run({ select = "over_limit" })
+  end
+  bottom_panel.hooks.on_ai_select = function()
+    require("review.actions.ai_review").run({ select = "always" })
   end
   bottom_panel.hooks.on_ai_cancel = function()
     require("review.actions.ai_review").cancel()
@@ -595,8 +600,8 @@ local function resolve_branch(opts)
 end
 
 ---Fetches an MR by iid and starts a session. `initial_mode` controls which
----bottom panel mode the session opens in.
-local function open_by_iid(provider, remote, iid, initial_mode)
+---bottom panel mode the session opens in; `opts` is start_session's.
+local function open_by_iid(provider, remote, iid, initial_mode, opts)
   notify_util.progress(string.format("loading !%s...", tostring(iid)))
   provider.fetch_mr_full(remote, iid, function(full, err)
     if not full then
@@ -606,7 +611,7 @@ local function open_by_iid(provider, remote, iid, initial_mode)
       notify(string.format("!%s is %s - opening read-only diff",
         tostring(iid), full.mr.state), vim.log.levels.WARN)
     end
-    start_session(provider, remote, full.mr.source_branch or "?", full, initial_mode)
+    start_session(provider, remote, full.mr.source_branch or "?", full, initial_mode, opts)
   end)
 end
 
@@ -686,8 +691,13 @@ end
 ---:ReviewNotes when called with an argument.
 ---@param opts { iid?: integer, branch?: string }
 ---@param initial_mode string|nil  "info" | "commits" | "notes" — for new sessions
-function M.open_or_focus(opts, initial_mode)
+---@param extra { on_ready: fun(tabnr: integer)|nil }|nil
+---  on_ready: called with the session's tab once it is the current one --
+---  focused, or opened and fully set up. Not called when there is no
+---  session in the end (no MR, a cancelled picker, an error).
+function M.open_or_focus(opts, initial_mode, extra)
   opts = opts or {}
+  extra = extra or {}
   initial_mode = initial_mode or "info"
   reap_stale_sessions()
 
@@ -704,9 +714,10 @@ function M.open_or_focus(opts, initial_mode)
         bottom_panel.set_mode(initial_mode)
         notify(string.format("focused !%s (panel: %s)",
           tostring(iid), initial_mode))
+        if extra.on_ready then extra.on_ready(existing_tab) end
         return
       end
-      open_by_iid(provider, remote, iid, initial_mode)
+      open_by_iid(provider, remote, iid, initial_mode, { on_ready = extra.on_ready })
     end
 
     if opts.iid then

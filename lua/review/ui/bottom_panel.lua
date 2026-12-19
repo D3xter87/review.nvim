@@ -142,6 +142,7 @@ M.hooks = {
   on_review_submit = nil,           -- fun()               S
   on_review_discard = nil,          -- fun()               X
   on_ai_run = nil,                  -- fun()               r (AI mode)
+  on_ai_select = nil,               -- fun()               R (AI mode)
   on_ai_cancel = nil,               -- fun()               X (AI mode)
   on_close = nil,                   -- fun()
 }
@@ -1704,6 +1705,7 @@ local function ai_hints()
     table.insert(out, { "X", "cancel" })
   else
     table.insert(out, { "r", (st and st.doc) and "run again" or "run AI review" })
+    table.insert(out, { "R", "choose files" })
   end
   table.insert(out, { "h/[", "prev mode" })
   table.insert(out, { "l/]", "next mode" })
@@ -1744,7 +1746,7 @@ local function render_ai()
     -- nothing more
   elseif not doc then
     if #lines > 0 then add("") end
-    add("(no AI review of this MR yet - r runs one)", "ReviewMuted")
+    add("(no AI review of this MR yet - r runs one, R chooses its files first)", "ReviewMuted")
   else
     if #lines > 0 then add("") end
     local meta = doc.meta
@@ -1772,6 +1774,9 @@ local function render_ai()
     end
     if tonumber(meta.cost_usd) then
       table.insert(facts, string.format("$%s at list price", meta.cost_usd))
+    end
+    if tonumber(meta.prompt_bytes) then
+      table.insert(facts, string.format("%.0f kB sent", tonumber(meta.prompt_bytes) / 1024))
     end
     if tonumber(meta.notes_failed) and tonumber(meta.notes_failed) > 0 then
       table.insert(facts, meta.notes_failed .. " not saved")
@@ -1839,6 +1844,9 @@ local function render_ai()
   clear_buffer_keymaps()
   map("r", function()
     if M.hooks.on_ai_run then M.hooks.on_ai_run() end
+  end)
+  map("R", function()
+    if M.hooks.on_ai_select then M.hooks.on_ai_select() end
   end)
   map("X", function()
     if M.hooks.on_ai_cancel then M.hooks.on_ai_cancel() end

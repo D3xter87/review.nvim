@@ -35,8 +35,13 @@ with feature parity.
   answer as it is written. Every line the model names is checked against
   the diff first. Built-in provider: the Claude Code
   CLI on your own login, without tools; others plug in through
-  `ai.adapters`. Nothing is sent to the LLM until you run one — see
-  `:help review-ai`.
+  `ai.adapters`. Before anything is sent a **file picker** shows the MR's
+  changed files as a tree with their sizes: tick the files (or whole
+  directories) the review should read and see, as you tick, the size
+  against the limit, the estimated input tokens and the estimated cost for
+  the model — and whether the run fits. Unticked files are not sent; the
+  model is told they were left out, and the summary lists them. Nothing is
+  sent to the LLM until you confirm it — see `:help review-ai`.
 - `:ReviewNotes` lists every comment / suggestion / review summary
   (GitHub merges issue + review comments + reviews into one stream).
   Resolve threads (`r` / `R`), reply (`a`), edit / delete, cursor-tracked
@@ -152,8 +157,11 @@ s                          " add a suggestion (input pre-filled with code)
 :ReviewDiscard             " ...or throw the pending notes away
 
 " let an LLM draft the review (this is what sends the diff to the LLM)
-:ReviewGlados              " pending notes + a private summary in the AI panel
+:ReviewGlados              " file picker (what to send, what it costs), then
+                           " pending notes + a private summary in the AI panel
 :ReviewGlados sonnet       " ...with this model
+:ReviewGlados !319         " ...of that MR (or a branch); opens its session
+:ReviewGlados!             " ...without the picker
 
 " actions on the active MR
 :ReviewApprove             " approve
@@ -320,9 +328,14 @@ require("review").setup({
   -- commit subjects, diff and notes) to the LLM provider. See :help review-ai.
   ai = {
     enabled  = true,      -- false = no AI panel mode, a run refuses
-    provider = "claude",  -- provider and model both set: starts at once
+    provider = "claude",  -- provider and model both set: no question
     model    = nil,       -- nil = pick from `models` each time
     ask      = false,     -- true = always ask, starting on the above
+    select   = "always",  -- file picker before :ReviewGlados sends anything:
+                          -- "always" | "over_limit" | "never" (in the AI
+                          -- panel r = over the limit only, R = always)
+    max_diff_bytes = 400 * 1024,  -- limit of the diff sent; 0 = none
+    max_cost_usd   = 3,   -- limit of a run's estimated cost; 0 = none
     models   = { claude = { "opus", "sonnet", "haiku", "fable" } },
     adapters = {},        -- other LLMs: { name = { run = fun(request, cb) } }
     instructions = nil,   -- your guidelines: string | fun(target): string
@@ -362,7 +375,7 @@ shortcuts for "open this MR with that panel up front":
 | `:ReviewStart`   | Start a pending review: comments, suggestions and replies are held back as pending notes. |
 | `:ReviewSubmit`  | Publish all pending notes at once: verdict (Comment / Approve / Request changes) + optional summary. |
 | `:ReviewDiscard` | Delete all pending notes without publishing anything.    |
-| `:ReviewGlados`  | AI review: an LLM's remarks as pending notes, plus a private summary in the AI panel. `:ReviewGlados <model>` picks the model. |
+| `:ReviewGlados`  | AI review: an LLM's remarks as pending notes, plus a private summary in the AI panel. A file picker first shows what would be sent and what it costs. `:ReviewGlados <model>` picks the model, a `branch` / `!<iid>` the MR, `:ReviewGlados!` skips the picker. |
 | `:ReviewMerge`   | Open merge dialog (squash / delete src / close issue / auto-merge). |
 | `:ReviewRebase`  | Rebase `origin/<source>` onto `origin/<target>` + push back (worktree, local branches untouched); an open review of the MR reloads on the new head. |
 | `:ReviewWeb`     | Open MR/PR in the default browser (works for any state). |
