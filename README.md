@@ -373,7 +373,7 @@ shortcuts for "open this MR with that panel up front":
 | `:ReviewTime`    | Spent time. Sign picks the op: `1h` sets, `+1h` adds, `-1h` subtracts, `0` clears. No arg → prompt prefilled with the current total. GitLab only. |
 | `:ReviewInfo`    | Bottom panel — MR metadata, one editable field per row.  |
 | `:ReviewCommits` | Bottom panel — commits with diff stats, author and date; `<CR>` opens commit diff, `K` shows the full message. |
-| `:ReviewNotes`   | Bottom panel — every thread / note / suggestion.         |
+| `:ReviewNotes`   | Bottom panel — every thread / note / suggestion, bodies wrapped to the panel with their markdown coloured. |
 
 Notes panel keys: `<CR>` jump · `a` reply · `c` global · `d` delete ·
 `e` edit · `r` toggle resolve · `R` toggle resolve all · `s` cycle sort ·
@@ -392,7 +392,10 @@ through `:ReviewSubmit` while the pending review exists. Details:
 Always-on panel keys (any mode): `]` next mode · `[` prev mode · `q` end
 review. Mode order: info → pipeline → commits → notes → ai (wraps; pipeline
 and ai are left out with `ci.enabled` / `ai.enabled` = false). AI panel keys: `r` run
-an AI review · `X` cancel the running one.
+an AI review · `X` cancel the running one. The summary is a markdown buffer
+(filetype `review-ai`): treesitter highlights it, and a markdown renderer
+such as render-markdown.nvim draws it once the filetype is in its
+`file_types` (`:help review-panel-ai`).
 
 Notes use native vim folds (`za`/`zo`/`zc`/`zM`/`zR`). Default is "all
 collapsed"; cursor movement in the diffview windows auto-expands the

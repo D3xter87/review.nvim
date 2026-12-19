@@ -12,12 +12,19 @@ local config_mod = require("review.config")
 local highlights = require("review.ui.highlights")
 local discussion_util = require("review.util.discussion")
 local panel_hl = require("review.ui.panel_highlights")
+local markdown = require("review.ui.markdown")
 local commit_preview = require("review.ui.commit_preview")
 local git_log = require("review.git.log")
 local ci = require("review.ci")
 local ai = require("review.ai")
 
 local FT = "review-panel"
+-- The AI summary is a markdown document and gets a buffer of its own: this
+-- filetype reads as markdown to treesitter, and a markdown renderer can be
+-- told to draw it (|review-panel-ai|). Every other mode is rows of the
+-- panel's own making and stays out of a renderer's way.
+local FT_DOC = "review-ai"
+pcall(vim.treesitter.language.register, "markdown", FT_DOC)
 
 local TITLE = {
   commits = "Commits",
@@ -141,12 +148,80 @@ M.hooks = {
 
 local function panel_state() return state_mod.state.panel end
 
+---@return boolean changed  false when the buffer already held these rows
 local function set_lines(lines)
   local p = panel_state()
-  if not p.buf or not vim.api.nvim_buf_is_valid(p.buf) then return end
+  if not p.buf or not vim.api.nvim_buf_is_valid(p.buf) then return false end
+  if vim.deep_equal(vim.api.nvim_buf_get_lines(p.buf, 0, -1, false), lines) then return false end
   vim.api.nvim_set_option_value("modifiable", true, { buf = p.buf })
   vim.api.nvim_buf_set_lines(p.buf, 0, -1, false, lines)
   vim.api.nvim_set_option_value("modifiable", false, { buf = p.buf })
+  return true
+end
+
+---A buffer for the panel, with the keys every mode has:
+---  q       close the panel (delegates to controller).
+---  ] / [   cycle bottom panel mode forward / backward through
+---  l / h   info -> pipeline -> commits -> notes -> info ... (h / l: the panel lines
+---          don't need horizontal motion, the modes read as columns)
+---They persist across mode switches because they aren't mode-specific
+---(clear_buffer_keymaps doesn't touch them).
+---@return integer buf
+local function new_buf()
+  local buf = vim.api.nvim_create_buf(false, true)
+  vim.api.nvim_set_option_value("buftype", "nofile", { buf = buf })
+  vim.api.nvim_set_option_value("bufhidden", "wipe", { buf = buf })
+  vim.api.nvim_set_option_value("swapfile", false, { buf = buf })
+  local opts = { buffer = buf, silent = true, noremap = true, nowait = true }
+  vim.keymap.set("n", "q", function()
+    if M.hooks.on_close then M.hooks.on_close() end
+  end, opts)
+  vim.keymap.set("n", "]", function() M.cycle_mode(1) end, opts)
+  vim.keymap.set("n", "[", function() M.cycle_mode(-1) end, opts)
+  vim.keymap.set("n", "l", function() M.cycle_mode(1) end, opts)
+  vim.keymap.set("n", "h", function() M.cycle_mode(-1) end, opts)
+  return buf
+end
+
+---What the panel's window always has, and whether the markup of markdown is
+---hidden in it (Notes and the AI summary). Set on every render: a markdown
+---renderer changes the conceal options of the window it draws in and does
+---not put them back for the next buffer.
+---@param conceal boolean
+local function set_win_options(conceal)
+  local p = panel_state()
+  if not p.win or not vim.api.nvim_win_is_valid(p.win) then return end
+  local base = p.win_base or {}
+  local function set(name, value)
+    if value ~= nil then pcall(vim.api.nvim_set_option_value, name, value, { win = p.win }) end
+  end
+  set("wrap", false)
+  set("number", false)
+  set("relativenumber", false)
+  set("cursorline", true)
+  -- "nvc": the panel is read, not edited, so the cursor's row shows no
+  -- markup either (and keeps its width).
+  set("conceallevel", conceal and 2 or base.conceallevel)
+  set("concealcursor", conceal and "nvc" or base.concealcursor)
+end
+
+---The panel's window shows a buffer of `kind`: "rows" (filetype
+---review-panel) or "doc" (the AI summary, review-ai). The other one is
+---replaced, not reused -- whatever attached itself to it (a markdown
+---renderer, treesitter) goes with it, and nothing of it is left on the rows
+---of another mode.
+---@param kind "rows"|"doc"
+local function use_buf(kind)
+  local p = panel_state()
+  if p.buf_kind == kind and p.buf and vim.api.nvim_buf_is_valid(p.buf) then return end
+  if not p.win or not vim.api.nvim_win_is_valid(p.win) then return end
+  local buf = new_buf()
+  -- The document gets its filetype once its text is there (render_ai).
+  if kind == "rows" then vim.api.nvim_set_option_value("filetype", FT, { buf = buf }) end
+  p.buf, p.buf_kind = buf, kind
+  p.line_targets = {}
+  -- The buffer shown until now is wiped as it leaves the window.
+  vim.api.nvim_win_set_buf(p.win, buf)
 end
 
 local function clear_buffer_keymaps()
@@ -1387,6 +1462,23 @@ local function render_comments()
   p.line_targets = {}
   p.notes_sort = p.notes_sort or "status"
   local lines = {}
+  -- The bodies are broken to the panel's width (it does not wrap) and their
+  -- markdown is marked: |review.ui.markdown|.
+  local width = panel_text_width()
+  p.notes_width = width
+  local md_marks = {}
+  ---The rows of one note's body, each pointing at `target`.
+  local function body_rows(text, first, rest, target)
+    local rows, marks = markdown.layout(text, { width = width, first = first, rest = rest })
+    for _, m in ipairs(marks) do
+      m.row = m.row + #lines
+      md_marks[#md_marks + 1] = m
+    end
+    for _, row in ipairs(rows) do
+      table.insert(lines, row)
+      p.line_targets[#lines] = target
+    end
+  end
   local raw_discussions = state_mod.state.discussions or {}
   local discussions = sort_discussions(raw_discussions, p.notes_sort)
 
@@ -1424,39 +1516,26 @@ local function render_comments()
         position = pos,
         pending = first_pending,
       }
-      local body = (first and first.body) or ""
-      for _, l in ipairs(vim.split(body, "\n", { plain = true })) do
-        table.insert(lines, "    " .. l)
-        p.line_targets[#lines] = {
-          kind = "discussion_body",
-          discussion_id = d.id,
-          note_id = first and first.id,
-          position = pos,
-          pending = first_pending,
-        }
-      end
+      body_rows((first and first.body) or "", "    ", "    ", {
+        kind = "discussion_body",
+        discussion_id = d.id,
+        note_id = first and first.id,
+        position = pos,
+        pending = first_pending,
+      })
       for i = 2, #d.notes do
         local n = d.notes[i]
         if not n.system then
-          local first_line = true
           local who = "@" .. (n.author or "?")
           if n.pending then who = who .. " " .. panel_hl.PENDING_TAG end
           if n.pending and ai.is_ai_note(n.id) then who = who .. " " .. panel_hl.AI_TAG end
-          for _, l in ipairs(vim.split(n.body or "", "\n", { plain = true })) do
-            if first_line then
-              table.insert(lines, string.format("    ↳ %s: %s", who, l))
-              first_line = false
-            else
-              table.insert(lines, "         " .. l)
-            end
-            p.line_targets[#lines] = {
-              kind = "reply",
-              discussion_id = d.id,
-              note_id = n.id,
-              position = pos,
-              pending = n.pending == true,
-            }
-          end
+          body_rows(n.body or "", string.format("    ↳ %s: ", who), "         ", {
+            kind = "reply",
+            discussion_id = d.id,
+            note_id = n.id,
+            position = pos,
+            pending = n.pending == true,
+          })
         end
       end
       table.insert(lines, "")
@@ -1470,6 +1549,7 @@ local function render_comments()
   set_lines(lines)
   panel_hl.clear(p.buf)
   panel_hl.apply_notes(p.buf, lines, p.line_targets)
+  panel_hl.apply_markdown(p.buf, md_marks, 0)
 
   clear_buffer_keymaps()
   map("<CR>", function()
@@ -1644,6 +1724,8 @@ local function render_ai()
   local mr = state_mod.state.mr or {}
   local width = panel_text_width()
   p.ai_width = width
+  -- The summary's headings: coloured here only where markdown is not.
+  local headings = {}
 
   if st.running then
     add(string.format("(AI review running: %s - %s, since %s)",
@@ -1707,7 +1789,8 @@ local function render_ai()
     add("private: stays on this machine, never sent to the forge", "ReviewMuted")
     add("")
     for _, line in ipairs(M._wrap_text(doc.body or "", width)) do
-      add(line, line:match("^#+ ") and "ReviewSectionHeader" or nil)
+      add(line)
+      if line:match("^#+ ") then table.insert(headings, { #lines - 1, 0, #line, "ReviewSectionHeader" }) end
     end
   end
 
@@ -1724,9 +1807,22 @@ local function render_ai()
   local ended = p.ai_live and not st.running
   p.ai_live = st.running ~= nil or nil
 
-  set_lines(lines)
+  local changed = set_lines(lines)
   panel_hl.clear(p.buf)
   panel_hl.apply_marks(p.buf, marks)
+  if p.buf_kind == "doc" then
+    if vim.api.nvim_get_option_value("filetype", { buf = p.buf }) ~= FT_DOC then
+      -- Now that the text is there: whatever draws markdown for this
+      -- filetype finds a whole document.
+      vim.api.nvim_set_option_value("filetype", FT_DOC, { buf = p.buf })
+      p.doc_markdown = pcall(vim.treesitter.start, p.buf, "markdown")
+    elseif changed then
+      -- Text set through the API reaches a renderer late, or not at all
+      -- while the cursor is in another window.
+      pcall(vim.api.nvim_exec_autocmds, "TextChanged", { buffer = p.buf, modeline = false })
+    end
+  end
+  if not (p.buf_kind == "doc" and p.doc_markdown) then panel_hl.apply_marks(p.buf, headings) end
   if win_ok and (follow or ended) then
     pcall(vim.api.nvim_win_set_cursor, p.win, { follow and #lines or 1, 0 })
   end
@@ -1885,7 +1981,12 @@ function M.set_mode(mode)
   p.mode = mode
   if not p.buf or not vim.api.nvim_buf_is_valid(p.buf) then return end
   local anchor = (mode == "info" and not switched) and info_anchor() or nil
+  -- A finished AI review's summary is a document; everything else is rows.
+  local st = mode == "ai" and ai.get() or nil
+  local doc = st ~= nil and st.running == nil and st.doc ~= nil
+  use_buf(doc and "doc" or "rows")
   RENDERERS[mode]()
+  set_win_options(doc or mode == "notes")
   if p.win and vim.api.nvim_win_is_valid(p.win) then
     pcall(vim.api.nvim_set_option_value, "winbar", build_winbar(mode), { win = p.win })
   end
@@ -1993,32 +2094,14 @@ function M.open(initial_mode)
   vim.cmd(string.format("botright %dsplit", height))
   p.win = vim.api.nvim_get_current_win()
 
-  p.buf = vim.api.nvim_create_buf(false, true)
-  vim.api.nvim_win_set_buf(p.win, p.buf)
-  vim.api.nvim_set_option_value("buftype", "nofile", { buf = p.buf })
-  vim.api.nvim_set_option_value("bufhidden", "wipe", { buf = p.buf })
-  vim.api.nvim_set_option_value("swapfile", false, { buf = p.buf })
-  vim.api.nvim_set_option_value("filetype", FT, { buf = p.buf })
-
-  vim.api.nvim_set_option_value("wrap", false, { win = p.win })
-  vim.api.nvim_set_option_value("number", false, { win = p.win })
-  vim.api.nvim_set_option_value("relativenumber", false, { win = p.win })
-  vim.api.nvim_set_option_value("cursorline", true, { win = p.win })
-
-  -- Always-on keymaps: persist across mode switches because they aren't
-  -- mode-specific (clear_buffer_keymaps doesn't touch them).
-  --   q       close the panel (delegates to controller).
-  --   ] / [   cycle bottom panel mode forward / backward through
-  --   l / h   info -> pipeline -> commits -> notes -> info ... (h / l: the panel lines
-  --           don't need horizontal motion, the modes read as columns)
-  local opts = { buffer = p.buf, silent = true, noremap = true, nowait = true }
-  vim.keymap.set("n", "q", function()
-    if M.hooks.on_close then M.hooks.on_close() end
-  end, opts)
-  vim.keymap.set("n", "]", function() M.cycle_mode(1) end, opts)
-  vim.keymap.set("n", "[", function() M.cycle_mode(-1) end, opts)
-  vim.keymap.set("n", "l", function() M.cycle_mode(1) end, opts)
-  vim.keymap.set("n", "h", function() M.cycle_mode(-1) end, opts)
+  -- What the modes without markdown put back (set_win_options).
+  p.win_base = {
+    conceallevel = vim.api.nvim_get_option_value("conceallevel", { win = p.win }),
+    concealcursor = vim.api.nvim_get_option_value("concealcursor", { win = p.win }),
+  }
+  p.buf, p.buf_kind = nil, nil
+  use_buf("rows")
+  set_win_options(false)
 
   initial_mode = initial_mode or "commits"
   -- A mode that is switched off (Pipeline without `ci.enabled`) would leave
@@ -2046,11 +2129,13 @@ pcall(vim.api.nvim_create_autocmd, { "WinResized", "VimResized", "TabEnter" }, {
         p.stale = nil
         return M.refresh()
       end
-      -- Info and AI are the two modes that break their text to the width.
+      -- Info, Notes and AI are the modes that break their text to the width.
       if p.mode == "info" then
         if p.info_width ~= panel_text_width() then M.refresh() end
       elseif p.mode == "ai" then
         if p.ai_width ~= panel_text_width() then M.refresh() end
+      elseif p.mode == "notes" then
+        if p.notes_width ~= panel_text_width() then M.refresh() end
       end
     end)
   end,

@@ -1362,6 +1362,12 @@ NOTES ~
   `unresolved/total` plus a status icon (see |review-icons|). Threads can
   be resolved (GitLab) or marked resolved via GraphQL (GitHub).
 
+  A note's body is broken to the panel's width, what continues a list item
+  hanging under its text; fenced code and table rows stay as they are. Its
+  markdown is coloured -- `code`, **strong**, *emphasis*, links, headings,
+  list markers, quotes, fenced code -- and the markup itself is hidden
+  (groups: |review-highlights|).
+
 AI ~                                                         *review-panel-ai*
 
   Left out with `ai.enabled = false` (|review-ai|). The private summary of
@@ -1410,6 +1416,23 @@ AI ~                                                         *review-panel-ai*
 
   r        run an AI review
   X        cancel the one that is running
+
+  The summary is a markdown document and has a buffer of its own, with the
+  filetype `review-ai` (every other mode, the live view included, is
+  `review-panel`). Treesitter highlights it as markdown and the markup is
+  concealed. A markdown renderer draws it too once it is told about the
+  filetype -- render-markdown.nvim, for one, takes it in `file_types` and
+  must not `ignore` it for being a scratch buffer: >lua
+
+    file_types = { "markdown", "review-ai" },
+    ignore = function(buf)
+      if vim.bo[buf].filetype == "review-ai" then return false end
+      return vim.bo[buf].buftype ~= ""
+    end,
+<
+  (and `ft = { "markdown", "review-ai" }` where the renderer is loaded
+  lazily by filetype). The buffer is replaced when the panel leaves the
+  summary, so nothing a renderer drew stays on the rows of another mode.
 
 Always-on key-map ~
 
@@ -1649,6 +1672,20 @@ AI review (|review-ai|):
                                            status row of the AI panel
   ReviewAiTag           `DiagnosticInfo`   "(ai)" tag of a pending note an
                                            AI review wrote
+
+Markdown in a note's body (Notes panel), linked to what treesitter gives
+the same markup in a markdown file:
+
+  ReviewMdCode          `@markup.raw`            `code`
+  ReviewMdCodeBlock     `@markup.raw.block`      fenced code, its fences
+  ReviewMdStrong        `@markup.strong`         **strong**
+  ReviewMdEmph          `@markup.italic`         *emphasis*
+  ReviewMdStrike        `@markup.strikethrough`  ~~struck~~
+  ReviewMdLink          `@markup.link.label`     the text of [a link](url)
+  ReviewMdUrl           `@markup.link.url`       a bare address
+  ReviewMdHeading       `@markup.heading`        # heading rows
+  ReviewMdList          `@markup.list`           list markers
+  ReviewMdQuote         `@markup.quote`          the > of a quote
 
 Note-preview float only (|review-note-preview|):
 

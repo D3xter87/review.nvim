@@ -45,6 +45,18 @@ local GROUPS = {
   -- pending note one wrote.
   ReviewAiRunning       = "DiagnosticInfo",
   ReviewAiTag           = "DiagnosticInfo",
+  -- Markdown in a note's body (Notes panel; |review-panel-notes|): linked to
+  -- what treesitter gives the same markup in a markdown file.
+  ReviewMdCode          = "@markup.raw",
+  ReviewMdCodeBlock     = "@markup.raw.block",
+  ReviewMdStrong        = "@markup.strong",
+  ReviewMdEmph          = "@markup.italic",
+  ReviewMdStrike        = "@markup.strikethrough",
+  ReviewMdLink          = "@markup.link.label",
+  ReviewMdUrl           = "@markup.link.url",
+  ReviewMdHeading       = "@markup.heading",
+  ReviewMdList          = "@markup.list",
+  ReviewMdQuote         = "@markup.quote",
   -- Note-preview float (|review-note-preview|).
   ReviewPreviewNormal   = "NormalFloat",
   ReviewPreviewBorder   = "FloatBorder",
@@ -171,6 +183,27 @@ end
 function M.apply_marks(buf, marks)
   for _, m in ipairs(marks) do
     hl(buf, m[1], m[2], m[3], m[4])
+  end
+end
+
+---Applies the marks of |review.ui.markdown|.layout: highlights, and the
+---markup's own characters hidden (they show where the window does not
+---conceal).
+---@param buf integer
+---@param marks ReviewMdMark[]
+---@param offset integer  0-based row of the marks' row 0
+function M.apply_markdown(buf, marks, offset)
+  for _, m in ipairs(marks) do
+    if m.conceal then
+      if m.e > m.s then
+        pcall(vim.api.nvim_buf_set_extmark, buf, M.ns(), offset + m.row, m.s, {
+          end_col = m.e,
+          conceal = "",
+        })
+      end
+    elseif m.group then
+      hl(buf, offset + m.row, m.s, m.e, m.group)
+    end
   end
 end
 
