@@ -1754,6 +1754,9 @@ local function render_ai()
       "head " .. tostring(meta.head_sha or "?"):sub(1, 8),
       string.format("%s pending notes saved", meta.notes_created or "0"),
     }
+    if tonumber(meta.suggestions) and tonumber(meta.suggestions) > 0 then
+      table.insert(facts, meta.suggestions .. " with a suggestion")
+    end
     if tonumber(meta.replies_created) and tonumber(meta.replies_created) > 0 then
       table.insert(facts, meta.replies_created .. " replies")
     end
@@ -1761,8 +1764,14 @@ local function render_ai()
       table.insert(facts, meta.threads_read .. " threads read")
     end
     if tonumber(meta.tokens_in) and tonumber(meta.tokens_out) then
-      table.insert(facts, string.format("%s in / %s out tokens",
-        short_count(tonumber(meta.tokens_in)), short_count(tonumber(meta.tokens_out))))
+      local cached = tonumber(meta.tokens_cached)
+      table.insert(facts, string.format("%s in%s / %s out tokens",
+        short_count(tonumber(meta.tokens_in)),
+        (cached and cached > 0) and string.format(" (%s cached)", short_count(cached)) or "",
+        short_count(tonumber(meta.tokens_out))))
+    end
+    if tonumber(meta.cost_usd) then
+      table.insert(facts, string.format("$%s at list price", meta.cost_usd))
     end
     if tonumber(meta.notes_failed) and tonumber(meta.notes_failed) > 0 then
       table.insert(facts, meta.notes_failed .. " not saved")

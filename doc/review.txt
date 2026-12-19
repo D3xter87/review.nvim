@@ -547,7 +547,9 @@ Dialog keys ~
               -- cb(answer)            a table matching request.schema
               -- cb(nil, "why")        it failed
               -- cb(answer, nil, { model = "the model that answered",
-              --                   tokens = { input = N, output = N } })
+              --                   tokens = { input = N, output = N,
+              --                              cached = N },  -- part of input
+              --                   cost_usd = 1.23 })        -- when known
             end,
           },
         },
@@ -1375,10 +1377,16 @@ AI ~                                                         *review-panel-ai*
   of its remarks, and what it cost in tokens; then the summary itself,
   wrapped to the panel -- followed by the remarks that found no line in
   the diff, the notes the forge did not accept, and the files and threads
-  that were not reviewed. >
+  that were not reviewed. "cached" is the part of the input read again
+  from the provider's prompt cache, at a fraction of the price. The price
+  is the one the provider reports for the run at list prices; with the
+  Claude Code CLI on a subscription login nothing is billed per run, the
+  run counts against the plan's usage. >
 
     claude · claude-opus-5-5  ·  2026-12-17 10:30  ·  head a1b2c3d4
-    7 pending notes saved  ·  2 replies  ·  5 threads read  ·  41k in / 3.2k out
+    7 pending notes saved  ·  3 with a suggestion  ·  2 replies
+    5 threads read  ·  41k in (20k cached) / 3.2k out tokens
+    $0.42 at list price
     private: stays on this machine, never sent to the forge
 
     ## What the change does

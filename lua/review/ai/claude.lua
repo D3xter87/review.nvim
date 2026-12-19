@@ -119,8 +119,16 @@ function M._parse(decoded)
     info.tokens = {
       input = num(usage.input_tokens) + num(usage.cache_creation_input_tokens) + num(usage.cache_read_input_tokens),
       output = num(usage.output_tokens),
+      -- Part of `input`: read again from the prompt cache (the CLI asks in
+      -- more than one turn), at a fraction of the price.
+      cached = num(usage.cache_read_input_tokens),
     }
   end
+  -- What the run costs at list prices, as the CLI works it out. On a
+  -- subscription login nothing is billed per run: it counts against the
+  -- plan's usage instead.
+  local cost = tonumber(decoded.total_cost_usd)
+  if cost and cost > 0 then info.cost_usd = cost end
   return result, nil, info
 end
 

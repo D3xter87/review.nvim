@@ -388,6 +388,7 @@ function M.start(ctx, choice)
         todo[#todo + 1] = {
           body = anchored.body,
           position = anchored.position,
+          suggestion = anchored.suggestion,
           label = string.format("`%s:%d`", anchored.path, anchored.line),
         }
       else
@@ -445,6 +446,7 @@ function M.start(ctx, choice)
     local before = vim.tbl_extend("force", {}, seen.pending, pending_ids(session.discussions))
     local was_active = session.review ~= nil and session.review.active == true
     local created, replied, failed = 0, 0, {}
+    local suggested = 0 -- of `created`: the notes that carry a suggestion
     local omitted = threads and threads.omitted or {}
 
     local function finish()
@@ -463,6 +465,7 @@ function M.start(ctx, choice)
           model = (info and info.model) or run.model or "default",
           created = os.date("%Y-%m-%d %H:%M"),
           notes_created = tostring(created),
+          suggestions = tostring(suggested),
           replies_created = tostring(replied),
           -- The marks of earlier runs: a run that adds no note keeps them.
           note_ids = ids_to(st.note_ids),
@@ -471,6 +474,9 @@ function M.start(ctx, choice)
           threads_read = threads and tostring(threads.shown) or nil,
           tokens_in = info and info.tokens and tostring(info.tokens.input) or nil,
           tokens_out = info and info.tokens and tostring(info.tokens.output) or nil,
+          tokens_cached = info and info.tokens and tonumber(info.tokens.cached)
+            and tostring(info.tokens.cached) or nil,
+          cost_usd = info and tonumber(info.cost_usd) and string.format("%.2f", info.cost_usd) or nil,
         },
         body = document_body(result.summary, unanchored, failed, skipped, omitted),
       }
@@ -525,6 +531,7 @@ function M.start(ctx, choice)
         vim.schedule(function()
           if ok then
             if item.reply_to then replied = replied + 1 else created = created + 1 end
+            if item.suggestion then suggested = suggested + 1 end
             -- The latch of review.review_mode, set like :ReviewStart sets
             -- it: from here on `c` / `s` / replies are held back too. Read
             -- from the session each time: a refresh swaps the table.
