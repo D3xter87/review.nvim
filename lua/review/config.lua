@@ -26,6 +26,11 @@ local defaults = {
   -- Bottom panel layout.
   panel = {
     height = 12,
+    -- The widest a row of text gets in the Info, Notes and AI modes, in
+    -- cells: what is longer continues on the next row, so a wide screen does
+    -- not make for lines too long to read. A panel narrower than this breaks
+    -- at its own width. 0 = the panel's whole width; never under 40.
+    text_width = 120,
   },
 
   -- Read-only float showing the discussion thread anchored to the cursor's

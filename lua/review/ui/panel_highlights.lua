@@ -45,8 +45,9 @@ local GROUPS = {
   -- pending note one wrote.
   ReviewAiRunning       = "DiagnosticInfo",
   ReviewAiTag           = "DiagnosticInfo",
-  -- Markdown in a note's body (Notes panel; |review-panel-notes|): linked to
-  -- what treesitter gives the same markup in a markdown file.
+  -- Markdown in a note's body (Notes panel) and in the description (Info
+  -- panel): linked to what treesitter gives the same markup in a markdown
+  -- file.
   ReviewMdCode          = "@markup.raw",
   ReviewMdCodeBlock     = "@markup.raw.block",
   ReviewMdStrong        = "@markup.strong",

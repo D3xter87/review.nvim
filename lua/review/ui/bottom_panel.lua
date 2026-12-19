@@ -185,7 +185,7 @@ local function new_buf()
 end
 
 ---What the panel's window always has, and whether the markup of markdown is
----hidden in it (Notes and the AI summary). Set on every render: a markdown
+---hidden in it (Info, Notes and the AI summary). Set on every render: a markdown
 ---renderer changes the conceal options of the window it draws in and does
 ---not put them back for the next buffer.
 ---@param conceal boolean
@@ -553,15 +553,24 @@ end
 
 -- ------------------------------------------------------ Approvals section
 
--- Cells a line may take before it runs off the panel (which doesn't wrap).
+-- Never narrower than this, whatever the window or `panel.text_width` say.
+local MIN_TEXT_WIDTH = 40
+
+-- Cells a line may take: what the panel (which doesn't wrap) has room for,
+-- and no more than `panel.text_width` -- a line as long as a wide screen is
+-- hard to read. Info, Notes and AI break their text to it.
 local function panel_text_width()
   local p = panel_state()
+  local width = 80
   if p and p.win and vim.api.nvim_win_is_valid(p.win) then
     local info = vim.fn.getwininfo(p.win)[1]
-    local width = vim.api.nvim_win_get_width(p.win) - (info and info.textoff or 0)
-    if width >= 40 then return width end
+    local room = vim.api.nvim_win_get_width(p.win) - (info and info.textoff or 0)
+    if room >= MIN_TEXT_WIDTH then width = room end
   end
-  return 80
+  local panel = config_mod.get().panel
+  local cap = math.floor(tonumber(type(panel) == "table" and panel.text_width) or 0)
+  if cap > 0 then width = math.min(width, math.max(cap, MIN_TEXT_WIDTH)) end
+  return width
 end
 
 ---"@a," "@b," "@c" (plus `extra` as a last item); "(none)" when empty.
@@ -1347,24 +1356,32 @@ local function render_description()
     full = #everyone > 0 and everyone or nil,
   })
 
-  -- Last, on the whole width: it is the one field with no length to speak of.
+  -- Last, on the whole width: it is the one field with no length to speak
+  -- of. Markdown, drawn like a note's body (|review.ui.markdown|): broken
+  -- to the width and at its <br>s, the markup coloured and hidden. Only the
+  -- rows are: `e` edits the description as it was written.
   local description = type(mr.description) == "string" and mr.description or ""
+  local md_marks, md_first = {}, 0
   if description == "" then
     field("description", "Description", { { "(empty)", "ReviewMuted" } })
   else
     local target = {
       kind = "field", section = "description",
-      full = vim.split(description, "\r?\n"), ft = "markdown",
+      full = markdown.breaks(description), ft = "markdown",
     }
     emit("", { kind = "gap", section = "description", full = target.full, ft = target.ft })
     emit("── Description ──", { kind = "section_header", section = "description", full = target.full, ft = target.ft })
     mark(#lines, 0, #lines[#lines], "ReviewSectionHeader")
-    for _, text in ipairs(M._wrap_text(description, width)) do emit(text, target) end
+    local body
+    body, md_marks = markdown.layout(description, { width = width })
+    md_first = #lines
+    for _, text in ipairs(body) do emit(text, target) end
   end
 
   set_lines(lines)
   panel_hl.clear(p.buf)
   panel_hl.apply_marks(p.buf, marks)
+  panel_hl.apply_markdown(p.buf, md_marks, md_first)
   clear_buffer_keymaps()
 
   local function edit()
@@ -2003,7 +2020,9 @@ function M.set_mode(mode)
   local doc = st ~= nil and st.running == nil and st.doc ~= nil
   use_buf(doc and "doc" or "rows")
   RENDERERS[mode]()
-  set_win_options(doc or mode == "notes")
+  -- Markdown with its markup hidden: the summary, a note's body, the
+  -- description.
+  set_win_options(doc or mode == "notes" or mode == "info")
   if p.win and vim.api.nvim_win_is_valid(p.win) then
     pcall(vim.api.nvim_set_option_value, "winbar", build_winbar(mode), { win = p.win })
   end

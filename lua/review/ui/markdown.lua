@@ -1,13 +1,14 @@
--- Markdown for the panel's rows: a note's body broken to the panel's width,
--- with its inline markup (`code`, **strong**, *emphasis*, ~~strike~~, links)
--- and the markers of its blocks (headings, lists, quotes, fenced code)
--- coloured.
+-- Markdown for the panel's rows: a note's body or the MR's description
+-- broken to the panel's width, with its inline markup (`code`, **strong**,
+-- *emphasis*, ~~strike~~, links) and the markers of its blocks (headings,
+-- lists, quotes, fenced code) coloured, and a <br> taken for the line break
+-- it is on the forge.
 --
--- The Notes rows are a list, not a markdown document: every body sits under
--- its thread's head, indented, and a markdown parser would take most of it
--- for code. So the markup is found here, line by line, and comes back as
--- marks for extmarks. (The AI summary IS a document and is shown as one:
--- |review-panel-ai|.)
+-- The Notes and Info rows are a list, not a markdown document: a body sits
+-- under its thread's head, indented, the description under the MR's fields,
+-- and a markdown parser would take most of it for code. So the markup is
+-- found here, line by line, and comes back as marks for extmarks. (The AI
+-- summary IS a document and is shown as one: |review-panel-ai|.)
 
 local M = {}
 
@@ -64,6 +65,131 @@ local function pairs_of(masked, delim, word_bound, each)
   return masked
 end
 
+---The `code` spans of `masked`: a run of backticks up to the next run of
+---the same length.
+---@param masked string
+---@param each fun(open_s: integer, open_e: integer, close_s: integer, close_e: integer)|nil
+---  1-based, inclusive: the opening and the closing run
+---@return string masked  with the spans blanked out, backticks included
+local function code_spans(masked, each)
+  local at = 1
+  while true do
+    local s, e = masked:find("`+", at)
+    if not s then break end
+    local n, close_s, close_e = e - s + 1, nil, nil
+    local from = e + 1
+    while true do
+      local cs, ce = masked:find("`+", from)
+      if not cs then break end
+      if ce - cs + 1 == n then close_s, close_e = cs, ce break end
+      from = ce + 1
+    end
+    if close_s and close_s > e + 1 then
+      if each then each(s, e, close_s, close_e) end
+      masked = blank(masked, s, close_e)
+      at = close_e + 1
+    else
+      at = e + 1
+    end
+  end
+  return masked
+end
+
+-- <br>, <br/>, <br />: a line break in a line that cannot hold one (a
+-- description given as a push option, a cell of a form).
+local BR = "<[bB][rR]%s*/?>"
+
+---What a line is when its <br> tags are the line breaks they stand for: the
+---pieces between them, none for a <br> that ends the line. One inside
+---`code` is text. nil when the line has no break.
+---@param line string
+---@return string[]|nil
+local function split_breaks(line)
+  if not line:find(BR) then return nil end
+  local masked = code_spans(line)
+  local parts, at = {}, 1
+  while true do
+    local s, e = masked:find(BR, at)
+    if not s then break end
+    parts[#parts + 1] = line:sub(at, s - 1)
+    at = e + 1
+  end
+  if #parts == 0 then return nil end
+  local tail = line:sub(at)
+  if tail:match("%S") then parts[#parts + 1] = tail end
+  for i, part in ipairs(parts) do
+    part = part:gsub("%s+$", "")
+    -- The first piece keeps the line's indentation.
+    if i > 1 then part = part:gsub("^%s+", "") end
+    parts[i] = part
+  end
+  return parts
+end
+
+---What continues a list item or a quote starts under its text: the line's
+---indentation, then the quote's marker or as many spaces as the item's.
+---@param line string
+---@return string
+local function hang_of(line)
+  local indent = line:match("^%s*")
+  local body = line:sub(#indent + 1)
+  local marker = body:match("^[-*+] ") or body:match("^%d+[.)] ") or ""
+  return indent .. (body:match("^> ?") or string.rep(" ", cells(marker)))
+end
+
+---The lines of `text`, those with a <br> as the lines it breaks them into
+---(what follows one in a list item or a quote hangs under its text). Fenced
+---code and table rows keep theirs: there it is text, or the break inside a
+---cell.
+---@param text string|nil
+---@return string[] lines
+---@return table<integer, boolean> verbatim  the lines of fenced code, its fences included
+local function source_lines(text)
+  local lines, verbatim = {}, {}
+  local fenced = false
+  for _, line in ipairs(vim.split(text or "", "\r?\n")) do
+    local fence = line:match("^%s*```") or line:match("^%s*~~~")
+    if fence or fenced then
+      if fence then fenced = not fenced end
+      lines[#lines + 1] = line
+      verbatim[#lines] = true
+    else
+      local parts = not line:match("^%s*|") and split_breaks(line) or nil
+      if not parts then
+        lines[#lines + 1] = line
+      else
+        local indent, own = parts[1]:match("^%s*"), hang_of(parts[1])
+        local hang = own
+        for i, part in ipairs(parts) do
+          if part == "" then
+            -- An empty row ends an item that began inside the line.
+            hang = own
+          elseif i > 1 then
+            if part:match("^[-*+] ") or part:match("^%d+[.)] ") or part:match("^>") or part:match("^#+ ") then
+              -- An item, a quote or a heading of its own ("- a<br>- b"):
+              -- as deep as the line, and what follows hangs under it.
+              part = indent .. part
+              hang = hang_of(part)
+            else
+              part = hang .. part
+            end
+          end
+          lines[#lines + 1] = part
+        end
+      end
+    end
+  end
+  return lines, verbatim
+end
+
+---`text` with its <br> tags turned into the line breaks they stand for: what
+---a float showing the text in full is given.
+---@param text string|nil
+---@return string[] lines
+function M.breaks(text)
+  return (source_lines(text))
+end
+
 ---The inline markup of one line.
 ---@param text string
 ---@return { [1]: integer, [2]: integer, [3]: string }[] spans  { start, end (exclusive), group }, 0-based bytes
@@ -89,28 +215,11 @@ function M.inline(text)
   end
 
   -- `code`: nothing inside it is markup.
-  at = 1
-  while true do
-    local s, e = masked:find("`+", at)
-    if not s then break end
-    local n, close_s, close_e = e - s + 1, nil, nil
-    local from = e + 1
-    while true do
-      local cs, ce = masked:find("`+", from)
-      if not cs then break end
-      if ce - cs + 1 == n then close_s, close_e = cs, ce break end
-      from = ce + 1
-    end
-    if close_s and close_s > e + 1 then
-      span(e + 1, close_s - 1, "ReviewMdCode")
-      hide(s, e)
-      hide(close_s, close_e)
-      masked = blank(masked, s, close_e)
-      at = close_e + 1
-    else
-      at = e + 1
-    end
-  end
+  masked = code_spans(masked, function(s, e, close_s, close_e)
+    span(e + 1, close_s - 1, "ReviewMdCode")
+    hide(s, e)
+    hide(close_s, close_e)
+  end)
 
   -- [text](url): the text stays, as a link.
   at = 1
@@ -164,8 +273,9 @@ end
 ---`text` (markdown) as rows of the panel: every row starts with `first` (the
 ---first one) or `rest`, and none is wider than `width` cells -- a line that
 ---is gets broken between words, and what continues a list item or a quote
----hangs under its text. Fenced code and table rows are left as they are, as
----is a word wider than the row (a URL). Without `width` nothing is broken.
+---hangs under its text. A <br> breaks its line too, whatever the width.
+---Fenced code and table rows are left as they are, as is a word wider than
+---the row (a URL). Without `width` nothing is broken for being long.
 ---@param text string
 ---@param opts { width: integer|nil, first: string|nil, rest: string|nil }|nil
 ---@return string[] rows
@@ -175,14 +285,12 @@ function M.layout(text, opts)
   local width = opts.width
   local rest = opts.rest or ""
   local rows, marks = {}, {}
-  local fenced = false
 
   local function prefix() return #rows == 0 and (opts.first or rest) or rest end
 
-  for _, line in ipairs(vim.split(text or "", "\r?\n")) do
-    local fence = line:match("^%s*```") or line:match("^%s*~~~")
-    if fence or fenced then
-      if fence then fenced = not fenced end
+  local source, verbatim = source_lines(text)
+  for i, line in ipairs(source) do
+    if verbatim[i] then
       local pre = prefix()
       rows[#rows + 1] = pre .. line
       if #line > 0 then

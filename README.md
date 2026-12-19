@@ -60,7 +60,9 @@ with feature parity.
   toggle, assignees, reviewers, labels, milestone, estimate + spent time
   (GitLab only), participants and the description — **one row per field**,
   label and value in two columns, so the panel shows them all at once and
-  only the description runs below the fold. Each field is editable (`e` /
+  only the description runs below the fold — its markdown coloured, a
+  `<br>` a line break, and no row wider than `panel.text_width` (120
+  cells) however wide the screen. Each field is editable (`e` /
   `<CR>`) — text input or checkbox picker; `K` shows a field in full (every
   name of an approval rule, the whole description) in a float.
 - Under **Target branch** the Info panel says how far the MR is behind its
@@ -253,7 +255,10 @@ require("review").setup({
   },
 
   panel = {
-    height = 12,  -- bottom panel height in lines
+    height = 12,       -- bottom panel height in lines
+    text_width = 120,  -- widest row of text in Info / Notes / AI, in cells;
+                       -- longer text continues on the next row. 0 = the
+                       -- panel's whole width
   },
 
   -- Float with the thread anchored to the cursor's line.
@@ -384,7 +389,7 @@ shortcuts for "open this MR with that panel up front":
 | `:ReviewCreate`  | Open an MR/PR from the checked-out branch; target defaults to the branch it came from, `:ReviewCreate <target>` overrides. Never pushes. |
 | `:ReviewClose`   | Close MR with an optional farewell comment; optionally delete its source branch on the remote. |
 | `:ReviewTime`    | Spent time. Sign picks the op: `1h` sets, `+1h` adds, `-1h` subtracts, `0` clears. No arg → prompt prefilled with the current total. GitLab only. |
-| `:ReviewInfo`    | Bottom panel — MR metadata, one editable field per row.  |
+| `:ReviewInfo`    | Bottom panel — MR metadata, one editable field per row; the description wrapped with its markdown coloured and `<br>` as line breaks. |
 | `:ReviewCommits` | Bottom panel — commits with diff stats, author and date; `<CR>` opens commit diff, `K` shows the full message. |
 | `:ReviewNotes`   | Bottom panel — every thread / note / suggestion, bodies wrapped to the panel with their markdown coloured. |
 

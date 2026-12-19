@@ -1290,13 +1290,25 @@ INFO ~
     Participants   @alice (Alice A.), @bob, @carol
 
     ── Description ──
-    The description, on the whole width of the panel.
+    The description, as markdown, on the whole width of the text.
 <
   A value too long for its row continues under itself; the description,
   the one field with no length to speak of, comes last, so it is the only
-  thing below the fold. Everything is broken to the panel's width (and
-  again when that changes) -- in the description between words, leaving
-  fenced code, table rows and a word wider than the line (a URL) alone.
+  thing below the fold. Everything -- the header, the values, the
+  description -- is broken to the panel's width (and again when that
+  changes), and to `panel.text_width` (120 cells; |review-config|) where
+  the panel is wider: a line as long as a wide screen is hard to read.
+
+  The description is drawn like a note's body in the Notes mode: broken
+  between words, what continues a list item hanging under its text, with
+  fenced code, table rows and a word wider than the line (a URL) left
+  alone; its markdown coloured -- `code`, **strong**, *emphasis*, links,
+  headings, list markers, quotes, fenced code -- and the markup itself
+  hidden (groups: |review-highlights|). A `<br>` (`<br/>`, `<br />`)
+  outside code and tables is the line break it is on the forge, two of
+  them an empty row: a description that had to be one line (a push
+  option, say) reads as its paragraphs. This is how it is shown only --
+  `e` edits the description as it was written.
 
   The cursor moves line by line, as anywhere. It starts on Title whenever
   you switch to Info, and stays on its field when the panel is redrawn
@@ -1306,7 +1318,8 @@ INFO ~
   e / <CR>     edit the field under the cursor (any of its rows)
   K            the field in full, in a float above the row as tall as the
                editor allows: every name of an approval rule, the whole
-               description (as markdown). `K` again moves the cursor into
+               description (as markdown, its `<br>`s as line breaks).
+               `K` again moves the cursor into
                it; `q` / <Esc> there closes it, as does moving the cursor
                in the panel.
 
@@ -1518,18 +1531,21 @@ NOTES ~
   `unresolved/total` plus a status icon (see |review-icons|). Threads can
   be resolved (GitLab) or marked resolved via GraphQL (GitHub).
 
-  A note's body is broken to the panel's width, what continues a list item
-  hanging under its text; fenced code and table rows stay as they are. Its
-  markdown is coloured -- `code`, **strong**, *emphasis*, links, headings,
-  list markers, quotes, fenced code -- and the markup itself is hidden
-  (groups: |review-highlights|).
+  A note's body is broken to the panel's width -- to `panel.text_width`
+  (120 cells; |review-config|) where the panel is wider -- what continues
+  a list item hanging under its text; fenced code and table rows stay as
+  they are. Its markdown is coloured -- `code`, **strong**, *emphasis*,
+  links, headings, list markers, quotes, fenced code -- and the markup
+  itself is hidden (groups: |review-highlights|). A `<br>` outside code
+  and tables is a line break, as on the forge.
 
 AI ~                                                         *review-panel-ai*
 
   Left out with `ai.enabled = false` (|review-ai|). The private summary of
   the MR's AI review: who wrote it and when, for which head, what became
   of its remarks, and what it cost in tokens; then the summary itself,
-  wrapped to the panel -- followed by the remarks that found no line in
+  wrapped to the panel (to `panel.text_width` where the panel is wider;
+  |review-config|) -- followed by the remarks that found no line in
   the diff, the notes the forge did not accept, and the files and threads
   that were not reviewed. "cached" is the part of the input read again
   from the provider's prompt cache, at a fraction of the price. The price
@@ -1840,8 +1856,8 @@ AI review (|review-ai|):
   ReviewAiTag           `DiagnosticInfo`   "(ai)" tag of a pending note an
                                            AI review wrote
 
-Markdown in a note's body (Notes panel), linked to what treesitter gives
-the same markup in a markdown file:
+Markdown in a note's body (Notes panel) and in the description (Info
+panel), linked to what treesitter gives the same markup in a markdown file:
 
   ReviewMdCode          `@markup.raw`            `code`
   ReviewMdCodeBlock     `@markup.raw.block`      fenced code, its fences
@@ -1952,8 +1968,11 @@ Defaults: >lua
       -- ["ghe.corp"] = "https://ghe.corp/api/v3",
     },
 
-    -- Bottom panel height (lines).
-    panel = { height = 12 },
+    -- Bottom panel: its height (lines), and the widest a row of text
+    -- gets in the Info, Notes and AI modes (cells) -- what is longer
+    -- continues on the next row. A narrower panel breaks at its own
+    -- width. text_width = 0: the panel's whole width; never under 40.
+    panel = { height = 12, text_width = 120 },
 
     -- Float with the thread anchored to the cursor's line.
     -- See |review-note-preview|. Any key set to false maps nothing.
